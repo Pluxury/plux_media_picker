@@ -95,7 +95,7 @@ object PluxMediaPickerUtils {
       cursor = resolver.query(uri, projection, null, null, null)
       if (cursor != null && cursor.moveToFirst()) {
         val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        val fileName = if (nameIndex != -1) cursor.getString(nameIndex) else null
+        val fileName = if (nameIndex != -1) cursor.getString(nameIndex) else return null
         return copyUriToCache(context, uri, fileName, quality)
       }
     } catch (e: Exception) {
@@ -104,11 +104,15 @@ object PluxMediaPickerUtils {
       cursor?.close()
     }
 
-    // Trying to copy without a file name
-    return copyUriToCache(context, uri, null, quality)
+    return null
   }
 
-  private fun copyUriToCache(context: Context, uri: Uri, fileName: String?, currentQuality: Double): String? {
+  private fun copyUriToCache(
+    context: Context,
+    uri: Uri,
+    fileName: String,
+    currentQuality: Double
+  ): String? {
     return try {
       val resolver = context.contentResolver
       val mimeType = resolver.getType(uri)
@@ -128,7 +132,7 @@ object PluxMediaPickerUtils {
   private fun compressImageToCache(
     context: Context,
     uri: Uri,
-    fileName: String?,
+    fileName: String,
     quality: Double
   ): String? {
     return try {
@@ -137,7 +141,7 @@ object PluxMediaPickerUtils {
       inputStream.close()
 
       if (originalBitmap == null) {
-        // Не удалось декодировать – пробуем скопировать оригинал
+        // Couldn't decode, we'll return the path to the original
         return copyFileToCache(context, uri, fileName)
       }
 
@@ -160,11 +164,8 @@ object PluxMediaPickerUtils {
       }
 
       val cacheDir = context.cacheDir
-      val safeName =
-        fileName?.takeIf { it.isNotBlank() } ?: "compressed_${System.currentTimeMillis()}.jpg"
-      // Adding an extension .jpg, if there is none
-      val outputFileName = if (safeName.contains('.')) safeName else "$safeName.jpg"
-      val outputFile = File(cacheDir, outputFileName)
+      val safeName = "compressed_${System.currentTimeMillis()}_${fileName}"
+      val outputFile = File(cacheDir, safeName)
 
       FileOutputStream(outputFile).use { outputStream ->
         // Quality from 0 to 100
@@ -184,12 +185,11 @@ object PluxMediaPickerUtils {
     }
   }
 
-  private fun copyFileToCache(context: Context, uri: Uri, fileName: String?): String? {
+  private fun copyFileToCache(context: Context, uri: Uri, fileName: String): String? {
     return try {
       val inputStream = context.contentResolver.openInputStream(uri) ?: return null
       val cacheDir = context.cacheDir
-      val safeName =
-        fileName?.takeIf { it.isNotBlank() } ?: "temp_media_${System.currentTimeMillis()}"
+      val safeName = "media_picker_${fileName}"
       val outputFile = File(cacheDir, safeName)
       outputFile.outputStream().use { output ->
         inputStream.copyTo(output)

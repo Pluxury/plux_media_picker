@@ -74,9 +74,9 @@ class _MyAppState extends State<MyApp> {
               ElevatedButton(
                 onPressed: () async {
                   try {
-                    File? result = await _pluxMediaPickerPlugin.pickCamera(mediaType: CameraMediaType.image);
+                    File? result = await _pluxMediaPickerPlugin.pickCamera(mediaType: CameraMediaType.video);
                     if (result != null) {
-                      selectedMedia.add(result);
+                      selectedFiles.add(result);
                     }
                   } on PluxMediaPickerException catch (ex) {
                     debugPrint(ex.description);
@@ -110,7 +110,10 @@ class _MyAppState extends State<MyApp> {
               ElevatedButton(
                 onPressed: () async {
                   try {
-                    final result = await _pluxMediaPickerPlugin.pickFiles(multipleSelection: true, allowedExtensions: ['docx', 'png']);
+                    final result = await _pluxMediaPickerPlugin.pickFiles(
+                      multipleSelection: true,
+                      allowedExtensions: ['docx', 'png'],
+                    );
                     selectedFiles.addAll(result);
                   } catch (ex) {
                     debugPrint(ex.toString());

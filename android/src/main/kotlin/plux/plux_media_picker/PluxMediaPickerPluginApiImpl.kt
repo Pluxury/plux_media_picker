@@ -277,8 +277,8 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
     val launcher = when (cameraMediaType) {
       CameraMediaType.IMAGE -> pickCameraPhotoLauncher
       CameraMediaType.VIDEO -> pickCameraVideoLauncher
-      CameraMediaType.ANY -> pickCameraPhotoLauncher
-      else -> null
+      CameraMediaType.ANY -> return
+      else -> return
     }
 
     if (launcher == null || activity == null) {
@@ -296,7 +296,12 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
     }
     val ctx = context ?: return
     val cacheDir = ctx.cacheDir
-    val fileName = "camera_photo_${System.currentTimeMillis()}.jpg"
+    val fileName = when (cameraMediaType) {
+      CameraMediaType.IMAGE -> "camera_photo_${System.currentTimeMillis()}.jpg"
+      CameraMediaType.VIDEO -> "camera_video_${System.currentTimeMillis()}.mp4"
+      CameraMediaType.ANY -> return
+      else -> return
+    }
     val file = File(cacheDir, fileName)
     val authority = "${ctx.packageName}.flutter.image_provider"
     val uri = FileProvider.getUriForFile(ctx, authority, file)
