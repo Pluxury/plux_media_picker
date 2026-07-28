@@ -116,12 +116,12 @@ enum CameraMediaType {
 
 class PluxMediaPickerResult {
   PluxMediaPickerResult({
-    required this.paths,
+    required this.pluxFiles,
     required this.code,
     this.errorMessage,
   });
 
-  List<String> paths;
+  List<PluxFile> pluxFiles;
 
   PluxMediaPickerResultCode code;
 
@@ -129,7 +129,7 @@ class PluxMediaPickerResult {
 
   List<Object?> _toList() {
     return <Object?>[
-      paths,
+      pluxFiles,
       code,
       errorMessage,
     ];
@@ -141,7 +141,7 @@ class PluxMediaPickerResult {
   static PluxMediaPickerResult decode(Object result) {
     result as List<Object?>;
     return PluxMediaPickerResult(
-      paths: (result[0]! as List<Object?>).cast<String>(),
+      pluxFiles: (result[0]! as List<Object?>).cast<PluxFile>(),
       code: result[1]! as PluxMediaPickerResultCode,
       errorMessage: result[2] as String?,
     );
@@ -156,7 +156,7 @@ class PluxMediaPickerResult {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(paths, other.paths) && _deepEquals(code, other.code) && _deepEquals(errorMessage, other.errorMessage);
+    return _deepEquals(pluxFiles, other.pluxFiles) && _deepEquals(code, other.code) && _deepEquals(errorMessage, other.errorMessage);
   }
 
   @override
@@ -165,7 +165,113 @@ class PluxMediaPickerResult {
 
   @override
   String toString() {
-    return 'PluxMediaPickerResult(paths: $paths, code: $code, errorMessage: $errorMessage)';
+    return 'PluxMediaPickerResult(pluxFiles: $pluxFiles, code: $code, errorMessage: $errorMessage)';
+  }
+}
+
+class PluxFile {
+  PluxFile({
+    required this.uri,
+    required this.path,
+    required this.name,
+    required this.size,
+  });
+
+  /// The uri by which the file can be read on Android
+  String uri;
+
+  String path;
+
+  String name;
+
+  int size;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      uri,
+      path,
+      name,
+      size,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static PluxFile decode(Object result) {
+    result as List<Object?>;
+    return PluxFile(
+      uri: result[0]! as String,
+      path: result[1]! as String,
+      name: result[2]! as String,
+      size: result[3]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! PluxFile || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(uri, other.uri) && _deepEquals(path, other.path) && _deepEquals(name, other.name) && _deepEquals(size, other.size);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'PluxFile(uri: $uri, path: $path, name: $name, size: $size)';
+  }
+}
+
+class FileEventData {
+  FileEventData({
+    required this.data,
+  });
+
+  Uint8List data;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      data,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static FileEventData decode(Object result) {
+    result as List<Object?>;
+    return FileEventData(
+      data: result[0]! as Uint8List,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! FileEventData || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(data, other.data);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'FileEventData(data: $data)';
   }
 }
 
@@ -186,6 +292,12 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is PluxMediaPickerResult) {
       buffer.putUint8(131);
       writeValue(buffer, value.encode());
+    }    else if (value is PluxFile) {
+      buffer.putUint8(132);
+      writeValue(buffer, value.encode());
+    }    else if (value is FileEventData) {
+      buffer.putUint8(133);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -202,11 +314,17 @@ class _PigeonCodec extends StandardMessageCodec {
         return value == null ? null : CameraMediaType.values[value];
       case 131:
         return PluxMediaPickerResult.decode(readValue(buffer)!);
+      case 132:
+        return PluxFile.decode(readValue(buffer)!);
+      case 133:
+        return FileEventData.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
   }
 }
+
+const StandardMethodCodec pigeonMethodCodec = StandardMethodCodec(_PigeonCodec());
 
 class PluxMediaPickerApi {
   /// Constructor for [PluxMediaPickerApi]. The [binaryMessenger] named argument is
@@ -259,14 +377,14 @@ class PluxMediaPickerApi {
     return pigeonVar_replyValue! as PluxMediaPickerResult;
   }
 
-  Future<PluxMediaPickerResult> pickFile({bool multipleSelection = false, List<String> allowedExtensions = const []}) async {
+  Future<PluxMediaPickerResult> pickFile({List<String> allowedExtensions = const []}) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFile$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[multipleSelection, allowedExtensions]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[allowedExtensions]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -276,6 +394,25 @@ class PluxMediaPickerApi {
     )
     ;
     return pigeonVar_replyValue! as PluxMediaPickerResult;
+  }
+
+  Future<String?> readFileStream(String uri, String sessionId, int bufferSize) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.readFileStream$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, sessionId, bufferSize]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+    return pigeonVar_replyValue as String?;
   }
 
   Future<PluxMediaPickerResult> getLostFiles() async {
@@ -316,3 +453,21 @@ class PluxMediaPickerApi {
     return pigeonVar_replyValue! as bool;
   }
 }
+
+/// Returns a broadcast [Stream] of events from the `fileStreamEvents` event channel.
+///
+/// Each call to this method creates a new [EventChannel], so it should
+/// not be called multiple times for the same `instanceName`. To deliver
+/// events to multiple listeners, call this method once and listen to the
+/// returned broadcast stream multiple times instead.
+Stream<FileEventData> fileStreamEvents( {String instanceName = ''}) {
+  if (instanceName.isNotEmpty) {
+    instanceName = '.$instanceName';
+  }
+  final EventChannel fileStreamEventsChannel =
+      EventChannel('dev.flutter.pigeon.plux_media_picker.PluxEventChannelApi.fileStreamEvents$instanceName', pigeonMethodCodec);
+  return fileStreamEventsChannel.receiveBroadcastStream().map((dynamic event) {
+    return event as FileEventData;
+  });
+}
+    

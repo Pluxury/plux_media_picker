@@ -4,15 +4,25 @@ import PhotosUI
 
 public class PluxMediaPickerApiImpl: NSObject, FlutterPlugin, PluxMediaPickerApi {
     public static func register(with registrar: FlutterPluginRegistrar) {
-        let instance = PluxMediaPickerApiImpl()
         let messenger = registrar.messenger()
-
+        let instance = PluxMediaPickerApiImpl(binaryMessenger: messenger)
         PluxMediaPickerApiSetup.setUp(binaryMessenger: messenger, api: instance)
+        registrar.publish(instance)
     }
 
     private lazy var filePicker = FilePicker()
     private lazy var cameraPicker = CameraPicker()
     private lazy var galleryPicker = GalleryPicker()
+    private let fileStreams: FileStreamManager
+
+    init(binaryMessenger: FlutterBinaryMessenger) {
+        fileStreams = FileStreamManager(messenger: binaryMessenger)
+    }
+
+    public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+        // Every open stream belongs to the engine that is going away.
+        fileStreams.closeAll()
+    }
 
     func pickCamera(
         mediaType: CameraMediaType,
@@ -40,26 +50,30 @@ public class PluxMediaPickerApiImpl: NSObject, FlutterPlugin, PluxMediaPickerApi
             )
     }
 
-
-    func pickFile(multipleSelection: Bool, allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
-        filePicker.pickFile(multipleSelection: multipleSelection, allowedExtensions: allowedExtensions, completion: completion)
+    func pickFile(allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
+        filePicker.pickFile(allowedExtensions: allowedExtensions, completion: completion)
     }
 
+    func readFileStream(uri: String, sessionId: String, bufferSize: Int64) throws -> String? {
+        let size = Int(bufferSize.clamped(to: 1...Int64(Int.max)))
+        return fileStreams.open(uri: uri, sessionId: sessionId, bufferSize: size)
+    }
+
+    /// Android keeps a result that arrived while its activity was gone; iOS never loses one,
+    /// so there is nothing to recover here.
     func getLostFiles() throws -> PluxMediaPickerResult {
-        return PluxMediaPickerResult(paths: [], code: .success)
+        return PluxMediaPickerResult(pluxFiles: [], code: .success)
     }
 
+    /// Drops only what the plugin wrote. The rest of the temporary directory belongs to
+    /// somebody else.
     func clearCache() -> Bool {
-        let dir = FileManager.default.temporaryDirectory
+        return Utils.clearCache()
+    }
+}
 
-        do {
-            let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])
-            for file in files {
-                try FileManager.default.removeItem(at: file)
-            }
-            return true
-        } catch {
-            return false
-        }
+private extension Comparable {
+    func clamped(to range: ClosedRange<Self>) -> Self {
+        return min(max(self, range.lowerBound), range.upperBound)
     }
 }

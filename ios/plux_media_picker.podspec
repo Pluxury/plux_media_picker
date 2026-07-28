@@ -4,14 +4,15 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'plux_media_picker'
-  s.version          = '0.0.1'
-  s.summary          = 'A new Flutter plugin project.'
+  s.version          = '1.0.2'
+  s.summary          = 'Pick photos, videos and files with the native iOS pickers.'
   s.description      = <<-DESC
-A new Flutter plugin project.
+A Flutter plugin that provides a unified API to pick photos, videos, and files from the
+device's gallery, camera, and file system, and to read the result as a stream.
                        DESC
-  s.homepage         = 'http://example.com'
+  s.homepage         = 'https://github.com/Pluxury/plux_media_picker'
   s.license          = { :file => '../LICENSE' }
-  s.author           = { 'Your Company' => 'email@example.com' }
+  s.author           = { 'Pluxury' => 'https://github.com/Pluxury' }
   s.source           = { :path => '.' }
   s.source_files = 'plux_media_picker/Sources/plux_media_picker/**/*'
   s.dependency 'Flutter'

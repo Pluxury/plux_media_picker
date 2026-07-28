@@ -1,10 +1,30 @@
 import PhotosUI
 
+/// A picked item that could not be prepared for Flutter.
+typealias PickerFailure = (code: PluxMediaPickerResultCode, message: String)
+
 class GalleryPicker {
     private var result: ((Result<PluxMediaPickerResult, Error>) -> Void)?
     private var compressionQuality: Double = 0.8
 
+    /// Item providers call back on arbitrary queues, so the collected results need one owner.
+    private let sync = DispatchQueue(label: "plux_media_picker.gallery")
+
     func pickMedia(maxLimit: Int64, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
+        guard result == nil else {
+            // A pigeon callback must run exactly once, so the pending call is left alone.
+            completion(
+                .success(
+                    PluxMediaPickerResult(
+                        pluxFiles: [],
+                        code: .loadFileFailed,
+                        errorMessage: "Another pickGallery call is already in progress"
+                    )
+                )
+            )
+            return
+        }
+
         result = completion
         compressionQuality = quality
 
@@ -18,6 +38,11 @@ class GalleryPicker {
         let topViewController = Utils.topViewController()
         topViewController?.present(picker, animated: true, completion: nil)
     }
+
+    private func complete(_ pickerResult: PluxMediaPickerResult) {
+        result?(.success(pickerResult))
+        result = nil
+    }
 }
 
 extension GalleryPicker: PHPickerViewControllerDelegate {
@@ -26,24 +51,27 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
         didFinishPicking results: [PHPickerResult]
     ) {
         picker.dismiss(animated: true)
+
         if results.isEmpty {
-            result?(.success(PluxMediaPickerResult(paths: [], code: .success)))
-            result = nil
+            complete(PluxMediaPickerResult(pluxFiles: [], code: .success))
             return
         }
 
         let group = DispatchGroup()
-        var processedPaths: [String] = []
-        var firstError: (code: PluxMediaPickerResultCode, message: String)? = nil
+        // Keyed by index so the reported order matches the order of selection.
+        var prepared: [Int: URL] = [:]
+        var failure: PickerFailure?
 
-        for result in results {
+        for (index, item) in results.enumerated() {
             group.enter()
-            processPHPickerResult(result) { path, error in
-                defer { group.leave() }
-                if let path = path {
-                    processedPaths.append(path)
-                } else if let error = error, firstError == nil {
-                    firstError = error
+            prepare(item) { [sync] url, error in
+                sync.async {
+                    if let url = url {
+                        prepared[index] = url
+                    } else if let error = error, failure == nil {
+                        failure = error
+                    }
+                    group.leave()
                 }
             }
         }
@@ -51,71 +79,43 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
 
-            let finalResult: PluxMediaPickerResult
-            if let error = firstError {
-                finalResult = PluxMediaPickerResult(
-                    paths: [],
-                    code: error.code,
-                    errorMessage: error.message
-                )
-            } else {
-                finalResult = PluxMediaPickerResult(
-                    paths: processedPaths,
-                    code: .success
-                )
-            }
-            self.result?(.success(finalResult))
-        }
-    }
-
-    private func processPHPickerResult(
-        _ result: PHPickerResult,
-        completion: @escaping (_ path: String?, _ error: (code: PluxMediaPickerResultCode, message: String)?) -> Void
-    ) {
-        let itemProvider = result.itemProvider
-
-        if itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            processPHResultImage(result: result, completion: completion)
-        } else {
-            processPHResultVideo(result: result, completion: completion)
-        }
-    }
-
-    private func processPHResultImage(
-        result: PHPickerResult,
-        completion: @escaping (_ path: String?, _ error: (code: PluxMediaPickerResultCode, message: String)?) -> Void
-    ) {
-        result.itemProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, error in
-            guard let self else {
-                completion(nil, (.loadFileFailed, "self is nil"))
-                return
+            let (urls, error) = self.sync.sync {
+                (prepared.sorted { $0.key < $1.key }.map { $0.value }, failure)
             }
 
             if let error = error {
-                completion(nil, (.loadFileFailed, error.localizedDescription))
+                self.complete(
+                    PluxMediaPickerResult(pluxFiles: [], code: error.code, errorMessage: error.message)
+                )
                 return
             }
 
-            guard let imageData = data,
-                  let image = UIImage(data: imageData)
-            else {
-                completion(nil, (.invalidImageData, "Couldn't create image from data"))
-                return
+            let pluxFiles = urls.map { url in
+                PluxFile(
+                    uri: url.absoluteString,
+                    path: url.path,
+                    name: url.lastPathComponent,
+                    size: Utils.getSizeFromUrl(url)
+                )
             }
-
-            Utils.saveImageToTempFolder(
-                image: image,
-                compressionQuality: self.compressionQuality,
-                completion: completion
-            )
+            self.complete(PluxMediaPickerResult(pluxFiles: pluxFiles, code: .success))
         }
     }
 
-    private func processPHResultVideo(
-        result: PHPickerResult,
-        completion: @escaping (_ path: String?, _ error: (code: PluxMediaPickerResultCode, message: String)?) -> Void
+    /// Moves a picked item into the plugin's cache and compresses it when asked.
+    ///
+    /// The photo library hands over a throwaway file that is deleted as soon as this closure
+    /// returns, so taking it here is the one copy that cannot be avoided. Videos are moved as
+    /// they are - they are never re-encoded.
+    private func prepare(
+        _ result: PHPickerResult,
+        completion: @escaping (_ url: URL?, _ error: PickerFailure?) -> Void
     ) {
-        result.itemProvider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { url, error in
+        let itemProvider = result.itemProvider
+        let isImage = itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        let quality = compressionQuality
+
+        itemProvider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { url, error in
             if let error = error {
                 completion(nil, (.loadFileFailed, error.localizedDescription))
                 return
@@ -126,7 +126,18 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
                 return
             }
 
-            Utils.saveFileToTempFolder(url: sourceUrl, completion: completion)
+            do {
+                let adopted = try Utils.adoptFile(at: sourceUrl, preferredName: nil)
+                guard isImage, quality < 1.0 else {
+                    completion(adopted, nil)
+                    return
+                }
+
+                // Falling back to the original beats failing the pick over compression.
+                completion(Utils.compressImage(at: adopted, quality: quality) ?? adopted, nil)
+            } catch {
+                completion(nil, (.saveFailed, error.localizedDescription))
+            }
         }
     }
 }

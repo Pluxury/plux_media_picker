@@ -203,26 +203,26 @@ enum CameraMediaType: Int, CaseIterable {
 
 /// Generated class from Pigeon that represents data sent in messages.
 struct PluxMediaPickerResult: Hashable, CustomStringConvertible {
-  var paths: [String]
+  var pluxFiles: [PluxFile]
   var code: PluxMediaPickerResultCode
   var errorMessage: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> PluxMediaPickerResult? {
-    let paths = pigeonVar_list[0] as! [String]
+    let pluxFiles = pigeonVar_list[0] as! [PluxFile]
     let code = pigeonVar_list[1] as! PluxMediaPickerResultCode
     let errorMessage: String? = nilOrValue(pigeonVar_list[2])
 
     return PluxMediaPickerResult(
-      paths: paths,
+      pluxFiles: pluxFiles,
       code: code,
       errorMessage: errorMessage
     )
   }
   func toList() -> [Any?] {
     return [
-      paths,
+      pluxFiles,
       code,
       errorMessage,
     ]
@@ -231,18 +231,104 @@ struct PluxMediaPickerResult: Hashable, CustomStringConvertible {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return messagesPigeonInternal.deepEquals(lhs.paths, rhs.paths) && messagesPigeonInternal.deepEquals(lhs.code, rhs.code) && messagesPigeonInternal.deepEquals(lhs.errorMessage, rhs.errorMessage)
+    return messagesPigeonInternal.deepEquals(lhs.pluxFiles, rhs.pluxFiles) && messagesPigeonInternal.deepEquals(lhs.code, rhs.code) && messagesPigeonInternal.deepEquals(lhs.errorMessage, rhs.errorMessage)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("PluxMediaPickerResult")
-    messagesPigeonInternal.deepHash(value: paths, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: pluxFiles, hasher: &hasher)
     messagesPigeonInternal.deepHash(value: code, hasher: &hasher)
     messagesPigeonInternal.deepHash(value: errorMessage, hasher: &hasher)
   }
 
   public var description: String {
-    return "PluxMediaPickerResult(paths: \(String(describing: paths)), code: \(String(describing: code)), errorMessage: \(String(describing: errorMessage)))"
+    return "PluxMediaPickerResult(pluxFiles: \(String(describing: pluxFiles)), code: \(String(describing: code)), errorMessage: \(String(describing: errorMessage)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct PluxFile: Hashable, CustomStringConvertible {
+  /// The uri by which the file can be read on Android
+  var uri: String
+  var path: String
+  var name: String
+  var size: Int64
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> PluxFile? {
+    let uri = pigeonVar_list[0] as! String
+    let path = pigeonVar_list[1] as! String
+    let name = pigeonVar_list[2] as! String
+    let size = pigeonVar_list[3] as! Int64
+
+    return PluxFile(
+      uri: uri,
+      path: path,
+      name: name,
+      size: size
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      uri,
+      path,
+      name,
+      size,
+    ]
+  }
+  static func == (lhs: PluxFile, rhs: PluxFile) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return messagesPigeonInternal.deepEquals(lhs.uri, rhs.uri) && messagesPigeonInternal.deepEquals(lhs.path, rhs.path) && messagesPigeonInternal.deepEquals(lhs.name, rhs.name) && messagesPigeonInternal.deepEquals(lhs.size, rhs.size)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("PluxFile")
+    messagesPigeonInternal.deepHash(value: uri, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: path, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: name, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: size, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "PluxFile(uri: \(String(describing: uri)), path: \(String(describing: path)), name: \(String(describing: name)), size: \(String(describing: size)))"
+  }
+}
+
+/// Generated class from Pigeon that represents data sent in messages.
+struct FileEventData: Hashable, CustomStringConvertible {
+  var data: FlutterStandardTypedData
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> FileEventData? {
+    let data = pigeonVar_list[0] as! FlutterStandardTypedData
+
+    return FileEventData(
+      data: data
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      data
+    ]
+  }
+  static func == (lhs: FileEventData, rhs: FileEventData) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return messagesPigeonInternal.deepEquals(lhs.data, rhs.data)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("FileEventData")
+    messagesPigeonInternal.deepHash(value: data, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "FileEventData(data: \(String(describing: data)))"
   }
 }
 
@@ -263,6 +349,10 @@ private class MessagesPigeonCodecReader: FlutterStandardReader {
       return nil
     case 131:
       return PluxMediaPickerResult.fromList(self.readValue() as! [Any?])
+    case 132:
+      return PluxFile.fromList(self.readValue() as! [Any?])
+    case 133:
+      return FileEventData.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
     }
@@ -279,6 +369,12 @@ private class MessagesPigeonCodecWriter: FlutterStandardWriter {
       super.writeValue(value.rawValue)
     } else if let value = value as? PluxMediaPickerResult {
       super.writeByte(131)
+      super.writeValue(value.toList())
+    } else if let value = value as? PluxFile {
+      super.writeByte(132)
+      super.writeValue(value.toList())
+    } else if let value = value as? FileEventData {
+      super.writeByte(133)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -300,12 +396,15 @@ class MessagesPigeonCodec: FlutterStandardMessageCodec, @unchecked Sendable {
   static let shared = MessagesPigeonCodec(readerWriter: MessagesPigeonCodecReaderWriter())
 }
 
+var messagesPigeonMethodCodec = FlutterStandardMethodCodec(readerWriter: MessagesPigeonCodecReaderWriter());
+
 
 /// Generated protocol from Pigeon that represents a handler of messages from Flutter.
 protocol PluxMediaPickerApi {
   func pickCamera(mediaType: CameraMediaType, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
   func pickGallery(maxLimit: Int64, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
-  func pickFile(multipleSelection: Bool, allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  func pickFile(allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  func readFileStream(uri: String, sessionId: String, bufferSize: Int64) throws -> String?
   func getLostFiles() throws -> PluxMediaPickerResult
   func clearCache() throws -> Bool
 }
@@ -356,9 +455,8 @@ class PluxMediaPickerApiSetup {
     if let api = api {
       pickFileChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let multipleSelectionArg = args[0] as! Bool
-        let allowedExtensionsArg = args[1] as! [String]
-        api.pickFile(multipleSelection: multipleSelectionArg, allowedExtensions: allowedExtensionsArg) { result in
+        let allowedExtensionsArg = args[0] as! [String]
+        api.pickFile(allowedExtensions: allowedExtensionsArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -369,6 +467,23 @@ class PluxMediaPickerApiSetup {
       }
     } else {
       pickFileChannel.setMessageHandler(nil)
+    }
+    let readFileStreamChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.readFileStream\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      readFileStreamChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let uriArg = args[0] as! String
+        let sessionIdArg = args[1] as! String
+        let bufferSizeArg = args[2] as! Int64
+        do {
+          let result = try api.readFileStream(uri: uriArg, sessionId: sessionIdArg, bufferSize: bufferSizeArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      readFileStreamChannel.setMessageHandler(nil)
     }
     let getLostFilesChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.getLostFiles\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
@@ -398,3 +513,67 @@ class PluxMediaPickerApiSetup {
     }
   }
 }
+
+private class PigeonStreamHandler<ReturnType>: NSObject, FlutterStreamHandler {
+  private let wrapper: PigeonEventChannelWrapper<ReturnType>
+  private var pigeonSink: PigeonEventSink<ReturnType>? = nil
+
+  init(wrapper: PigeonEventChannelWrapper<ReturnType>) {
+    self.wrapper = wrapper
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink)
+    -> FlutterError?
+  {
+    pigeonSink = PigeonEventSink<ReturnType>(events)
+    wrapper.onListen(withArguments: arguments, sink: pigeonSink!)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    pigeonSink = nil
+    wrapper.onCancel(withArguments: arguments)
+    return nil
+  }
+}
+
+class PigeonEventChannelWrapper<ReturnType> {
+  func onListen(withArguments arguments: Any?, sink: PigeonEventSink<ReturnType>) {}
+  func onCancel(withArguments arguments: Any?) {}
+}
+
+class PigeonEventSink<ReturnType> {
+  private let sink: FlutterEventSink
+
+  init(_ sink: @escaping FlutterEventSink) {
+    self.sink = sink
+  }
+
+  func success(_ value: ReturnType) {
+    sink(value)
+  }
+
+  func error(code: String, message: String?, details: Any?) {
+    sink(FlutterError(code: code, message: message, details: details))
+  }
+
+  func endOfStream() {
+    sink(FlutterEndOfEventStream)
+  }
+
+}
+
+class FileStreamEventsStreamHandler: PigeonEventChannelWrapper<FileEventData> {
+  static func register(with messenger: FlutterBinaryMessenger,
+                      instanceName: String = "",
+                      streamHandler: FileStreamEventsStreamHandler) {
+    var channelName = "dev.flutter.pigeon.plux_media_picker.PluxEventChannelApi.fileStreamEvents"
+    if !instanceName.isEmpty {
+      channelName += ".\(instanceName)"
+    }
+    let internalStreamHandler = PigeonStreamHandler<FileEventData>(wrapper: streamHandler)
+    let channel = FlutterEventChannel(name: channelName, binaryMessenger: messenger, codec: messagesPigeonMethodCodec)
+    channel.setStreamHandler(internalStreamHandler)
+  }
+}
+      

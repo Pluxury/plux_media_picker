@@ -13,4 +13,5 @@ enum PluxMediaPickerExceptionCode {
   invalidFile,
   permissionAccessDenied,
   mediaTypeGetFailed,
+  fileStreamCreationFailed,
 }
