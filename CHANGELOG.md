@@ -1,3 +1,14 @@
+## 1.0.3
+
+**Fixes**
+
+* Reading a file to the end no longer reports `MissingPluginException(No implementation found
+  for method cancel on channel ...fileStreamEvents.N)`. Flutter closes an event stream by sending
+  a final `cancel` after `endOfStream`, and the channel was being torn down before that call
+  could be answered. The session is now released when the subscription is cancelled, which
+  covers both a completed read and an early cancellation. Affected every finished
+  `readFileStream` on both platforms.
+
 ## 1.0.2
 
 **Breaking changes**

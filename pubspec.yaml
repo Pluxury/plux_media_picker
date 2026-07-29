@@ -1,6 +1,6 @@
 name: plux_media_picker
 description: "A Flutter plugin that provides a unified API to pick photos, videos, and files from the device's gallery, camera, and file system."
-version: 1.0.2
+version: 1.0.3
 repository: https://github.com/Pluxury/plux_media_picker
 issue_tracker: https://github.com/Pluxury/plux_media_picker/issues
 topics:

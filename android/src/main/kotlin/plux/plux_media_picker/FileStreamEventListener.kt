@@ -51,8 +51,18 @@ class FileStreamEventListener(
   }
 
   override fun onCancel(p0: Any?) {
-    // Only stops the loop; the worker still owns the stream and finishes the teardown itself.
+    // Flutter sends `cancel` after every stream ends, `endOfStream` included, so this - and not
+    // the end of the read - is where the session is over. Tearing the channel down any earlier
+    // leaves that `cancel` without a handler, which Dart reports as a MissingPluginException.
     cancelled = true
+
+    // Posted so the channel replies to the pending `cancel` before its handler disappears, and
+    // skipped when a new `listen` arrived in the meantime.
+    mainHandler.post {
+      if (cancelled) {
+        onFinished()
+      }
+    }
   }
 
   private fun read(sink: PigeonEventSink<FileEventData>) {
@@ -102,6 +112,7 @@ class FileStreamEventListener(
     }
   }
 
+  /** Ends the Dart stream. The channel itself is dropped later, in [onCancel]. */
   private fun finish(sink: PigeonEventSink<FileEventData>, errorMessage: String?) {
     mainHandler.post {
       if (!cancelled) {
@@ -110,8 +121,6 @@ class FileStreamEventListener(
         }
         sink.endOfStream()
       }
-      // The session is over either way, so the channel must not stay registered.
-      onFinished()
     }
   }
 }

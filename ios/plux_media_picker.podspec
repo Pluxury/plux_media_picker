@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'plux_media_picker'
-  s.version          = '1.0.2'
+  s.version          = '1.0.3'
   s.summary          = 'Pick photos, videos and files with the native iOS pickers.'
   s.description      = <<-DESC
 A Flutter plugin that provides a unified API to pick photos, videos, and files from the

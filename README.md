@@ -26,7 +26,7 @@ Add this to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  plux_media_picker: ^1.0.2
+  plux_media_picker: ^1.0.3
 ```
 
 ## Setup
