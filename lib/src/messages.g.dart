@@ -108,10 +108,19 @@ enum PluxMediaPickerResultCode {
   mediaTypeGetFailed,
 }
 
-enum CameraMediaType {
-  any,
+/// What kind of content a file holds. Doubles as the filter for the pickers.
+enum PluxMediaType {
   image,
   video,
+  file,
+}
+
+/// Which picker produced a file. Lets a result recovered by `getLostFiles` be handed back to the
+/// call it belongs to instead of to whichever picker happens to run first.
+enum PluxMediaSource {
+  camera,
+  gallery,
+  files,
 }
 
 class PluxMediaPickerResult {
@@ -172,19 +181,32 @@ class PluxMediaPickerResult {
 class PluxFile {
   PluxFile({
     required this.uri,
-    required this.path,
+    this.path,
     required this.name,
-    required this.size,
+    this.size,
+    required this.mimeType,
+    required this.type,
+    required this.source,
   });
 
-  /// The uri by which the file can be read on Android
+  /// Opaque handle to the content. Only the plugin knows what it points at - a content uri on
+  /// Android, a security scoped bookmark on iOS - and it is what [readFileStream] and
+  /// [copyToFile] expect.
   String uri;
 
-  String path;
+  /// Absolute path, set only when a real file exists that `dart:io` may open.
+  String? path;
 
   String name;
 
-  int size;
+  /// Size in bytes, null when the source does not report one.
+  int? size;
+
+  String mimeType;
+
+  PluxMediaType type;
+
+  PluxMediaSource source;
 
   List<Object?> _toList() {
     return <Object?>[
@@ -192,6 +214,9 @@ class PluxFile {
       path,
       name,
       size,
+      mimeType,
+      type,
+      source,
     ];
   }
 
@@ -202,9 +227,12 @@ class PluxFile {
     result as List<Object?>;
     return PluxFile(
       uri: result[0]! as String,
-      path: result[1]! as String,
+      path: result[1] as String?,
       name: result[2]! as String,
-      size: result[3]! as int,
+      size: result[3] as int?,
+      mimeType: result[4]! as String,
+      type: result[5]! as PluxMediaType,
+      source: result[6]! as PluxMediaSource,
     );
   }
 
@@ -217,7 +245,7 @@ class PluxFile {
     if (identical(this, other)) {
       return true;
     }
-    return _deepEquals(uri, other.uri) && _deepEquals(path, other.path) && _deepEquals(name, other.name) && _deepEquals(size, other.size);
+    return _deepEquals(uri, other.uri) && _deepEquals(path, other.path) && _deepEquals(name, other.name) && _deepEquals(size, other.size) && _deepEquals(mimeType, other.mimeType) && _deepEquals(type, other.type) && _deepEquals(source, other.source);
   }
 
   @override
@@ -226,7 +254,7 @@ class PluxFile {
 
   @override
   String toString() {
-    return 'PluxFile(uri: $uri, path: $path, name: $name, size: $size)';
+    return 'PluxFile(uri: $uri, path: $path, name: $name, size: $size, mimeType: $mimeType, type: $type, source: $source)';
   }
 }
 
@@ -286,17 +314,20 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is PluxMediaPickerResultCode) {
       buffer.putUint8(129);
       writeValue(buffer, value.index);
-    }    else if (value is CameraMediaType) {
+    }    else if (value is PluxMediaType) {
       buffer.putUint8(130);
       writeValue(buffer, value.index);
-    }    else if (value is PluxMediaPickerResult) {
+    }    else if (value is PluxMediaSource) {
       buffer.putUint8(131);
-      writeValue(buffer, value.encode());
-    }    else if (value is PluxFile) {
+      writeValue(buffer, value.index);
+    }    else if (value is PluxMediaPickerResult) {
       buffer.putUint8(132);
       writeValue(buffer, value.encode());
-    }    else if (value is FileEventData) {
+    }    else if (value is PluxFile) {
       buffer.putUint8(133);
+      writeValue(buffer, value.encode());
+    }    else if (value is FileEventData) {
+      buffer.putUint8(134);
       writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
@@ -311,12 +342,15 @@ class _PigeonCodec extends StandardMessageCodec {
         return value == null ? null : PluxMediaPickerResultCode.values[value];
       case 130:
         final value = readValue(buffer) as int?;
-        return value == null ? null : CameraMediaType.values[value];
+        return value == null ? null : PluxMediaType.values[value];
       case 131:
-        return PluxMediaPickerResult.decode(readValue(buffer)!);
+        final value = readValue(buffer) as int?;
+        return value == null ? null : PluxMediaSource.values[value];
       case 132:
-        return PluxFile.decode(readValue(buffer)!);
+        return PluxMediaPickerResult.decode(readValue(buffer)!);
       case 133:
+        return PluxFile.decode(readValue(buffer)!);
+      case 134:
         return FileEventData.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
@@ -339,7 +373,7 @@ class PluxMediaPickerApi {
 
   final String pigeonVar_messageChannelSuffix;
 
-  Future<PluxMediaPickerResult> pickCamera({CameraMediaType mediaType = CameraMediaType.image, double quality = 0.8}) async {
+  Future<PluxMediaPickerResult> pickCamera({PluxMediaType mediaType = PluxMediaType.image, double quality = 0.8}) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickCamera$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
@@ -358,14 +392,14 @@ class PluxMediaPickerApi {
     return pigeonVar_replyValue! as PluxMediaPickerResult;
   }
 
-  Future<PluxMediaPickerResult> pickGallery({int maxLimit = 10, double quality = 0.8}) async {
+  Future<PluxMediaPickerResult> pickGallery({int maxLimit = 10, double quality = 0.8, PluxMediaType? mediaType, bool asFile = false, }) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickGallery$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[maxLimit, quality]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[maxLimit, quality, mediaType, asFile]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
@@ -377,14 +411,35 @@ class PluxMediaPickerApi {
     return pigeonVar_replyValue! as PluxMediaPickerResult;
   }
 
-  Future<PluxMediaPickerResult> pickFile({List<String> allowedExtensions = const []}) async {
-    final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFile$pigeonVar_messageChannelSuffix';
+  Future<PluxMediaPickerResult> pickFiles({List<String> allowedExtensions = const [], int maxLimit = 1}) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFiles$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[allowedExtensions]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[allowedExtensions, maxLimit]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as PluxMediaPickerResult;
+  }
+
+  /// Copies the content behind [uri] to [destinationPath] without the bytes ever crossing into
+  /// Dart, and reports the resulting file as coming from [source].
+  Future<PluxMediaPickerResult> copyToFile(String uri, String destinationPath, PluxMediaSource source) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.copyToFile$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[uri, destinationPath, source]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
 
     final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(

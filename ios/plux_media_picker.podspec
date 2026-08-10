@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'plux_media_picker'
-  s.version          = '1.0.3'
+  s.version          = '2.0.0'
   s.summary          = 'Pick photos, videos and files with the native iOS pickers.'
   s.description      = <<-DESC
 A Flutter plugin that provides a unified API to pick photos, videos, and files from the
@@ -16,7 +16,9 @@ device's gallery, camera, and file system, and to read the result as a stream.
   s.source           = { :path => '.' }
   s.source_files = 'plux_media_picker/Sources/plux_media_picker/**/*'
   s.dependency 'Flutter'
-  s.platform = :ios, '13.0'
+  # PHPickerViewController, UTType and UIDocumentPickerViewController(forOpeningContentTypes:)
+  # are all iOS 14+, and the sources carry no availability guards; Package.swift asks for 15.0.
+  s.platform = :ios, '15.0'
 
   # Flutter.framework does not contain a i386 slice.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }

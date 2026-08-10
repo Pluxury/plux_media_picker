@@ -2,11 +2,23 @@ import UIKit
 import UniformTypeIdentifiers
 
 class CameraPicker: NSObject {
+    private let registry: PluxFileRegistry
+
+    /// Set before the permission prompt, so a second call is rejected while it is up.
+    private var isBusy = false
     private var result: ((Result<PluxMediaPickerResult, Error>) -> Void)?
     private var compressionQuality: Double = 0.8
 
-    func pickMedia(mediaType: CameraMediaType, compressionQuality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
-        guard result == nil else {
+    init(registry: PluxFileRegistry) {
+        self.registry = registry
+    }
+
+    func pickMedia(
+        mediaType: PluxMediaType,
+        compressionQuality: Double,
+        completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void
+    ) {
+        guard !isBusy else {
             // A pigeon callback must run exactly once, so the pending call is left alone.
             completion(
                 .success(
@@ -20,10 +32,39 @@ class CameraPicker: NSObject {
             return
         }
 
+        guard mediaType != .file else {
+            completion(
+                .success(
+                    PluxMediaPickerResult(
+                        pluxFiles: [],
+                        code: .mediaTypeGetFailed,
+                        errorMessage: "The camera records an image or a video"
+                    )
+                )
+            )
+            return
+        }
+
+        guard Utils.isCameraAvailable() else {
+            completion(
+                .success(
+                    PluxMediaPickerResult(
+                        pluxFiles: [],
+                        code: .loadFileFailed,
+                        errorMessage: "This device has no camera"
+                    )
+                )
+            )
+            return
+        }
+
+        isBusy = true
+
         Utils.checkCameraPermission { [weak self] granted in
             guard let self else { return }
 
             guard granted else {
+                self.isBusy = false
                 completion(
                     .success(
                         PluxMediaPickerResult(
@@ -37,7 +78,7 @@ class CameraPicker: NSObject {
             }
 
             self.result = completion
-            self.compressionQuality = compressionQuality
+            self.compressionQuality = min(max(compressionQuality, 0.0), 1.0)
 
             let picker = UIImagePickerController()
             picker.sourceType = .camera
@@ -53,6 +94,7 @@ class CameraPicker: NSObject {
     private func complete(_ pickerResult: PluxMediaPickerResult) {
         result?(.success(pickerResult))
         result = nil
+        isBusy = false
     }
 }
 
@@ -74,11 +116,15 @@ extension CameraPicker: UIImagePickerControllerDelegate, UINavigationControllerD
                     return
                 }
 
+                let mimeType = Utils.mimeType(of: fileUrl)
                 let file = PluxFile(
-                    uri: fileUrl.absoluteString,
+                    uri: self.registry.register(url: fileUrl, securityScoped: false),
                     path: fileUrl.path,
                     name: fileUrl.lastPathComponent,
-                    size: Utils.getSizeFromUrl(fileUrl)
+                    size: Utils.getSizeFromUrl(fileUrl),
+                    mimeType: mimeType,
+                    type: Utils.mediaType(of: mimeType),
+                    source: .camera
                 )
                 self.complete(PluxMediaPickerResult(pluxFiles: [file], code: .success))
             }
@@ -103,6 +149,8 @@ extension CameraPicker: UIImagePickerControllerDelegate, UINavigationControllerD
 
         switch mediaType {
         case UTType.image.identifier:
+            // The controller hands over a decoded `UIImage`, so a still always goes through the
+            // JPEG encoder and `quality` only sets how hard it squeezes.
             guard let image = info[.originalImage] as? UIImage else {
                 completion(nil, (.loadFileFailed, "Could not get the image from the picker"))
                 return
@@ -125,8 +173,7 @@ extension CameraPicker: UIImagePickerControllerDelegate, UINavigationControllerD
             }
 
             do {
-                // Recordings are never re-encoded; the file only moves into the plugin's cache
-                // so that clearCache can reclaim it later.
+                // A recording is never re-encoded, only moved into the plugin's cache.
                 completion(try Utils.adoptFile(at: videoUrl, preferredName: nil), nil)
             } catch {
                 completion(nil, (.saveFailed, error.localizedDescription))

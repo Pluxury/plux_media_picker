@@ -6,8 +6,7 @@ import Foundation
 /// Reading happens on a background queue and every chunk is handed to the sink on the main
 /// queue, which is the only place an event sink may be touched.
 class FileStreamListener: FileStreamEventsStreamHandler {
-    /// How many chunks may be waiting on the main queue. Event channels have no backpressure,
-    /// so without a bound a fast disk would queue the whole file in memory.
+    /// How many chunks may be waiting on the main queue: event channels have no backpressure.
     private static let maxChunksInFlight = 2
 
     private let url: URL
@@ -18,6 +17,7 @@ class FileStreamListener: FileStreamEventsStreamHandler {
     private let inFlight = DispatchSemaphore(value: FileStreamListener.maxChunksInFlight)
     private let lock = NSLock()
     private var cancelledFlag = false
+    private var listenedFlag = false
 
     private var isCancelled: Bool {
         get {
@@ -32,6 +32,13 @@ class FileStreamListener: FileStreamEventsStreamHandler {
         }
     }
 
+    /// Lets the manager drop a session that nobody ever subscribed to.
+    var wasListened: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return listenedFlag
+    }
+
     init(url: URL, queue: DispatchQueue, bufferSize: Int, onFinished: @escaping () -> Void) {
         self.url = url
         self.queue = queue
@@ -43,19 +50,21 @@ class FileStreamListener: FileStreamEventsStreamHandler {
         withArguments arguments: Any?,
         sink: PigeonEventSink<FileEventData>
     ) {
-        isCancelled = false
+        lock.lock()
+        cancelledFlag = false
+        listenedFlag = true
+        lock.unlock()
+
         queue.async { self.read(into: sink) }
     }
 
     override func onCancel(withArguments arguments: Any?) {
-        // Flutter sends `cancel` after every stream ends, `endOfStream` included, so this - and
-        // not the end of the read - is where the session is over. Tearing the channel down any
-        // earlier leaves that `cancel` without a handler, which Dart reports as a
-        // MissingPluginException.
+        // Flutter sends `cancel` after every stream ends, `endOfStream` included, so the session
+        // is over here rather than at the end of the read.
         isCancelled = true
 
-        // Deferred so the channel replies to the pending `cancel` before its handler disappears,
-        // and skipped when a new `listen` arrived in the meantime.
+        // Deferred so the channel answers the pending `cancel` first, and skipped when a new
+        // `listen` arrived in the meantime.
         DispatchQueue.main.async {
             if self.isCancelled {
                 self.onFinished()
@@ -64,8 +73,9 @@ class FileStreamListener: FileStreamEventsStreamHandler {
     }
 
     private func read(into sink: PigeonEventSink<FileEventData>) {
-        // A document opened in place stays outside the sandbox, so access has to be held for
-        // as long as the read takes.
+        // A document opened in place stays outside the sandbox, so access is held for as long as
+        // the read takes. A false result is not fatal: a file inside the app container needs no
+        // scope at all, and the read below reports the real failure if there is one.
         let accessGranted = url.startAccessingSecurityScopedResource()
         defer {
             if accessGranted {

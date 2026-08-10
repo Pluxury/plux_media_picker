@@ -2,6 +2,7 @@
 // See also: https://pub.dev/packages/pigeon
 @file:Suppress("UNCHECKED_CAST", "ArrayInDataClass")
 
+package plux.plux_media_picker
 
 import android.util.Log
 import io.flutter.plugin.common.BasicMessageChannel
@@ -208,13 +209,30 @@ enum class PluxMediaPickerResultCode(val raw: Int) {
   }
 }
 
-enum class CameraMediaType(val raw: Int) {
-  ANY(0),
-  IMAGE(1),
-  VIDEO(2);
+/** What kind of content a file holds. Doubles as the filter for the pickers. */
+enum class PluxMediaType(val raw: Int) {
+  IMAGE(0),
+  VIDEO(1),
+  FILE(2);
 
   companion object {
-    fun ofRaw(raw: Int): CameraMediaType? {
+    fun ofRaw(raw: Int): PluxMediaType? {
+      return values().firstOrNull { it.raw == raw }
+    }
+  }
+}
+
+/**
+ * Which picker produced a file. Lets a result recovered by `getLostFiles` be handed back to the
+ * call it belongs to instead of to whichever picker happens to run first.
+ */
+enum class PluxMediaSource(val raw: Int) {
+  CAMERA(0),
+  GALLERY(1),
+  FILES(2);
+
+  companion object {
+    fun ofRaw(raw: Int): PluxMediaSource? {
       return values().firstOrNull { it.raw == raw }
     }
   }
@@ -267,20 +285,32 @@ data class PluxMediaPickerResult (
 
 /** Generated class from Pigeon that represents data sent in messages. */
 data class PluxFile (
-  /** The uri by which the file can be read on Android */
+  /**
+   * Opaque handle to the content. Only the plugin knows what it points at - a content uri on
+   * Android, a security scoped bookmark on iOS - and it is what [readFileStream] and
+   * [copyToFile] expect.
+   */
   val uri: String,
-  val path: String,
+  /** Absolute path, set only when a real file exists that `dart:io` may open. */
+  val path: String? = null,
   val name: String,
-  val size: Long
+  /** Size in bytes, null when the source does not report one. */
+  val size: Long? = null,
+  val mimeType: String,
+  val type: PluxMediaType,
+  val source: PluxMediaSource
 )
  {
   companion object {
     fun fromList(pigeonVar_list: List<Any?>): PluxFile {
       val uri = pigeonVar_list[0] as String
-      val path = pigeonVar_list[1] as String
+      val path = pigeonVar_list[1] as String?
       val name = pigeonVar_list[2] as String
-      val size = pigeonVar_list[3] as Long
-      return PluxFile(uri, path, name, size)
+      val size = pigeonVar_list[3] as Long?
+      val mimeType = pigeonVar_list[4] as String
+      val type = pigeonVar_list[5] as PluxMediaType
+      val source = pigeonVar_list[6] as PluxMediaSource
+      return PluxFile(uri, path, name, size, mimeType, type, source)
     }
   }
   fun toList(): List<Any?> {
@@ -289,6 +319,9 @@ data class PluxFile (
       path,
       name,
       size,
+      mimeType,
+      type,
+      source,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -299,7 +332,7 @@ data class PluxFile (
       return true
     }
     val other = other as PluxFile
-    return MessagesPigeonUtils.deepEquals(this.uri, other.uri) && MessagesPigeonUtils.deepEquals(this.path, other.path) && MessagesPigeonUtils.deepEquals(this.name, other.name) && MessagesPigeonUtils.deepEquals(this.size, other.size)
+    return MessagesPigeonUtils.deepEquals(this.uri, other.uri) && MessagesPigeonUtils.deepEquals(this.path, other.path) && MessagesPigeonUtils.deepEquals(this.name, other.name) && MessagesPigeonUtils.deepEquals(this.size, other.size) && MessagesPigeonUtils.deepEquals(this.mimeType, other.mimeType) && MessagesPigeonUtils.deepEquals(this.type, other.type) && MessagesPigeonUtils.deepEquals(this.source, other.source)
   }
 
   override fun hashCode(): Int {
@@ -308,10 +341,13 @@ data class PluxFile (
     result = 31 * result + MessagesPigeonUtils.deepHash(this.path)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.name)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.size)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.mimeType)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.type)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.source)
     return result
   }
   override fun toString(): String {
-    return "PluxFile(uri=$uri, path=$path, name=$name, size=$size)"
+    return "PluxFile(uri=$uri, path=$path, name=$name, size=$size, mimeType=$mimeType, type=$type, source=$source)"
   }
 }
 
@@ -361,20 +397,25 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
       }
       130.toByte() -> {
         return (readValue(buffer) as Long?)?.let {
-          CameraMediaType.ofRaw(it.toInt())
+          PluxMediaType.ofRaw(it.toInt())
         }
       }
       131.toByte() -> {
-        return (readValue(buffer) as? List<Any?>)?.let {
-          PluxMediaPickerResult.fromList(it)
+        return (readValue(buffer) as Long?)?.let {
+          PluxMediaSource.ofRaw(it.toInt())
         }
       }
       132.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
-          PluxFile.fromList(it)
+          PluxMediaPickerResult.fromList(it)
         }
       }
       133.toByte() -> {
+        return (readValue(buffer) as? List<Any?>)?.let {
+          PluxFile.fromList(it)
+        }
+      }
+      134.toByte() -> {
         return (readValue(buffer) as? List<Any?>)?.let {
           FileEventData.fromList(it)
         }
@@ -388,20 +429,24 @@ private open class MessagesPigeonCodec : StandardMessageCodec() {
         stream.write(129)
         writeValue(stream, value.raw.toLong())
       }
-      is CameraMediaType -> {
+      is PluxMediaType -> {
         stream.write(130)
         writeValue(stream, value.raw.toLong())
       }
-      is PluxMediaPickerResult -> {
+      is PluxMediaSource -> {
         stream.write(131)
-        writeValue(stream, value.toList())
+        writeValue(stream, value.raw.toLong())
       }
-      is PluxFile -> {
+      is PluxMediaPickerResult -> {
         stream.write(132)
         writeValue(stream, value.toList())
       }
-      is FileEventData -> {
+      is PluxFile -> {
         stream.write(133)
+        writeValue(stream, value.toList())
+      }
+      is FileEventData -> {
+        stream.write(134)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -414,9 +459,14 @@ val MessagesPigeonMethodCodec = StandardMethodCodec(MessagesPigeonCodec())
 
 /** Generated interface from Pigeon that represents a handler of messages from Flutter. */
 interface PluxMediaPickerApi {
-  fun pickCamera(mediaType: CameraMediaType, quality: Double, callback: (Result<PluxMediaPickerResult>) -> Unit)
-  fun pickGallery(maxLimit: Long, quality: Double, callback: (Result<PluxMediaPickerResult>) -> Unit)
-  fun pickFile(allowedExtensions: List<String>, callback: (Result<PluxMediaPickerResult>) -> Unit)
+  fun pickCamera(mediaType: PluxMediaType, quality: Double, callback: (Result<PluxMediaPickerResult>) -> Unit)
+  fun pickGallery(maxLimit: Long, quality: Double, mediaType: PluxMediaType?, asFile: Boolean, callback: (Result<PluxMediaPickerResult>) -> Unit)
+  fun pickFiles(allowedExtensions: List<String>, maxLimit: Long, callback: (Result<PluxMediaPickerResult>) -> Unit)
+  /**
+   * Copies the content behind [uri] to [destinationPath] without the bytes ever crossing into
+   * Dart, and reports the resulting file as coming from [source].
+   */
+  fun copyToFile(uri: String, destinationPath: String, source: PluxMediaSource, callback: (Result<PluxMediaPickerResult>) -> Unit)
   fun readFileStream(uri: String, sessionId: String, bufferSize: Long): String?
   fun getLostFiles(): PluxMediaPickerResult
   fun clearCache(): Boolean
@@ -435,7 +485,7 @@ interface PluxMediaPickerApi {
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
-            val mediaTypeArg = args[0] as CameraMediaType
+            val mediaTypeArg = args[0] as PluxMediaType
             val qualityArg = args[1] as Double
             api.pickCamera(mediaTypeArg, qualityArg) { result: Result<PluxMediaPickerResult> ->
               val error = result.exceptionOrNull()
@@ -458,7 +508,9 @@ interface PluxMediaPickerApi {
             val args = message as List<Any?>
             val maxLimitArg = args[0] as Long
             val qualityArg = args[1] as Double
-            api.pickGallery(maxLimitArg, qualityArg) { result: Result<PluxMediaPickerResult> ->
+            val mediaTypeArg = args[2] as PluxMediaType?
+            val asFileArg = args[3] as Boolean
+            api.pickGallery(maxLimitArg, qualityArg, mediaTypeArg, asFileArg) { result: Result<PluxMediaPickerResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(MessagesPigeonUtils.wrapError(error))
@@ -473,12 +525,35 @@ interface PluxMediaPickerApi {
         }
       }
       run {
-        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFile$separatedMessageChannelSuffix", codec)
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFiles$separatedMessageChannelSuffix", codec)
         if (api != null) {
           channel.setMessageHandler { message, reply ->
             val args = message as List<Any?>
             val allowedExtensionsArg = args[0] as List<String>
-            api.pickFile(allowedExtensionsArg) { result: Result<PluxMediaPickerResult> ->
+            val maxLimitArg = args[1] as Long
+            api.pickFiles(allowedExtensionsArg, maxLimitArg) { result: Result<PluxMediaPickerResult> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(MessagesPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(MessagesPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.copyToFile$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            val destinationPathArg = args[1] as String
+            val sourceArg = args[2] as PluxMediaSource
+            api.copyToFile(uriArg, destinationPathArg, sourceArg) { result: Result<PluxMediaPickerResult> ->
               val error = result.exceptionOrNull()
               if (error != null) {
                 reply.reply(MessagesPigeonUtils.wrapError(error))

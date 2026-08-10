@@ -1,15 +1,11 @@
 package plux.plux_media_picker
 
-import CameraMediaType
-import PluxMediaPickerApi
-import PluxMediaPickerResult
-import PluxMediaPickerResultCode
 import android.content.Context
-import android.content.Intent
 import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import java.io.File
 
 /** PluxMediaPickerPlugin */
 class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPickerApi {
@@ -19,7 +15,9 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
 
   private var context: Context? = null
 
-  private var cache: ImageMediaCache? = null
+  private var cache: PluxMediaPickerCache? = null
+  private var grants: PluxDocumentGrants? = null
+  private var worker: PluxWorker? = null
   private var filePicker: FilePicker? = null
   private var cameraPicker: CameraPicker? = null
   private var galleryPicker: GalleryPicker? = null
@@ -29,13 +27,17 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
     PluxMediaPickerApi.setUp(flutterPluginBinding.binaryMessenger, this)
 
     val appContext = flutterPluginBinding.applicationContext
-    val mediaCache = ImageMediaCache(appContext)
+    val mediaCache = PluxMediaPickerCache(appContext)
+    val documentGrants = PluxDocumentGrants(appContext)
+    val pluxWorker = PluxWorker()
 
     context = appContext
     cache = mediaCache
-    filePicker = FilePicker(appContext)
-    cameraPicker = CameraPicker(appContext, mediaCache)
-    galleryPicker = GalleryPicker(appContext, mediaCache)
+    grants = documentGrants
+    worker = pluxWorker
+    filePicker = FilePicker(appContext, documentGrants, pluxWorker)
+    cameraPicker = CameraPicker(appContext, mediaCache, pluxWorker)
+    galleryPicker = GalleryPicker(appContext, mediaCache, pluxWorker)
     fileStreams = FileStreamManager(appContext, flutterPluginBinding.binaryMessenger)
   }
 
@@ -44,9 +46,12 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
 
     // Every open stream belongs to the engine that is going away.
     fileStreams?.closeAll()
+    worker?.shutdown()
 
     context = null
     cache = null
+    grants = null
+    worker = null
     filePicker = null
     cameraPicker = null
     galleryPicker = null
@@ -74,7 +79,7 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
   }
 
   override fun pickCamera(
-    mediaType: CameraMediaType,
+    mediaType: PluxMediaType,
     quality: Double,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
@@ -88,24 +93,88 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
   override fun pickGallery(
     maxLimit: Long,
     quality: Double,
+    mediaType: PluxMediaType?,
+    asFile: Boolean,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
     val picker = galleryPicker ?: run {
       callback.invoke(Result.success(notAttached()))
       return
     }
-    picker.pickGallery(maxLimit, quality, callback)
+    picker.pickGallery(maxLimit, quality, mediaType, asFile, callback)
   }
 
-  override fun pickFile(
+  override fun pickFiles(
     allowedExtensions: List<String>,
+    maxLimit: Long,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
     val picker = filePicker ?: run {
       callback.invoke(Result.success(notAttached()))
       return
     }
-    picker.pickFile(allowedExtensions, callback)
+    picker.pickFiles(allowedExtensions, maxLimit, callback)
+  }
+
+  override fun copyToFile(
+    uri: String,
+    destinationPath: String,
+    source: PluxMediaSource,
+    callback: (Result<PluxMediaPickerResult>) -> Unit
+  ) {
+    val ctx = context
+    val pluxWorker = worker
+    if (ctx == null || pluxWorker == null) {
+      callback.invoke(Result.success(notAttached()))
+      return
+    }
+
+    val sourceUri = try {
+      android.net.Uri.parse(uri)
+    } catch (err: Exception) {
+      callback.invoke(
+        Result.success(
+          PluxMediaPickerResult(emptyList(), PluxMediaPickerResultCode.INVALID_FILE, "Malformed uri $uri")
+        )
+      )
+      return
+    }
+
+    pluxWorker.execute {
+      val destination = File(destinationPath)
+      val result = try {
+        PluxMediaPickerUtils.copyToFile(ctx, sourceUri, destination)
+
+        val info = PluxMediaPickerUtils.getFileInfo(ctx, sourceUri)
+        val name = info?.name ?: destination.name
+        val mimeType = PluxMediaPickerUtils.mimeTypeOf(ctx, sourceUri, name)
+
+        PluxMediaPickerResult(
+          listOf(
+            PluxFile(
+              uri = android.net.Uri.fromFile(destination).toString(),
+              path = destination.absolutePath,
+              name = name,
+              size = destination.length(),
+              mimeType = mimeType,
+              type = PluxMediaPickerUtils.mediaTypeOf(mimeType),
+              source = source,
+            )
+          ),
+          PluxMediaPickerResultCode.SUCCESS
+        )
+      } catch (err: Exception) {
+        Log.w(TAG, "Cannot copy $sourceUri to $destinationPath", err)
+        destination.delete()
+        PluxMediaPickerResult(
+          emptyList(),
+          PluxMediaPickerResultCode.SAVE_FAILED,
+          err.message ?: err.javaClass.simpleName
+        )
+      }
+
+      pluxWorker.onMain { callback.invoke(Result.success(result)) }
+    }
   }
 
   override fun readFileStream(uri: String, sessionId: String, bufferSize: Long): String? {
@@ -119,33 +188,20 @@ class PluxMediaPickerPluginApiImpl : FlutterPlugin, ActivityAware, PluxMediaPick
   }
 
   /**
-   * Drops what the plugin owns: its own cache directory and the document grants taken by
-   * `pickFile`.
+   * Drops what the plugin owns: its own cache directory, the handles it handed out and the
+   * document grants it took. Nothing that belongs to the host app is touched.
    */
   override fun clearCache(): Boolean {
     val ctx = context ?: return false
 
-    cache?.clear()
-    releaseDocumentPermissions(ctx)
+    cache?.clearLostFiles()
+    grants?.releaseAll()
 
     return try {
       PluxMediaPickerUtils.cacheDir(ctx).deleteRecursively()
     } catch (err: Exception) {
       Log.w(TAG, "Cannot clear the cache directory", err)
       false
-    }
-  }
-
-  private fun releaseDocumentPermissions(ctx: Context) {
-    for (permission in ctx.contentResolver.persistedUriPermissions) {
-      try {
-        ctx.contentResolver.releasePersistableUriPermission(
-          permission.uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION
-        )
-      } catch (err: SecurityException) {
-        Log.w(TAG, "Cannot release access to ${permission.uri}", err)
-      }
     }
   }
 

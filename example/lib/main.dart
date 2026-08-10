@@ -39,7 +39,7 @@ class _HomePageState extends State<HomePage> {
   /// Max number of items [PluxMediaPicker.pickGallery] is allowed to return.
   int _maxLimit = 5;
 
-  /// Extension filter for [PluxMediaPicker.pickFile]. Empty means "any file".
+  /// Extension filter for [PluxMediaPicker.pickFiles]. Empty means "any file".
   final Set<String> _extensions = {};
   static const List<String> _availableExtensions = ['pdf', 'txt', 'jpg', 'png', 'mp4', 'zip'];
 
@@ -79,7 +79,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _pickCamera(CameraMediaType mediaType) {
+  Future<void> _pickCamera(PluxMediaType mediaType) {
     return _run('pickCamera(${mediaType.name}, quality: ${_quality.toStringAsFixed(1)})', () async {
       final file = await _picker.pickCamera(mediaType: mediaType, quality: _quality);
       if (!mounted) return;
@@ -103,15 +103,25 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  Future<void> _pickFile() {
+  Future<void> _pickFiles() {
     final extensions = _extensions.toList()..sort();
-    return _run('pickFile(allowedExtensions: $extensions)', () async {
-      final file = await _picker.pickFile(allowedExtensions: extensions);
+    return _run('pickFiles(allowedExtensions: $extensions, maxLimit: $_maxLimit)', () async {
+      final files = await _picker.pickFiles(allowedExtensions: extensions, maxLimit: _maxLimit);
       if (!mounted) return;
       setState(() {
-        _results = file == null ? const [] : [file];
-        _status = file == null ? 'Cancelled by user' : 'Picked ${file.name}';
+        _results = files;
+        _status = files.isEmpty ? 'Cancelled by user' : '${files.length} document(s) picked';
       });
+    });
+  }
+
+  /// [PluxMediaPicker.copyToFile] — the bytes are copied natively, so nothing crosses into Dart.
+  Future<void> _copyToCache(PluxFile file) {
+    return _run('copyToFile(${file.name})', () async {
+      final directory = await Directory.systemTemp.createTemp('plux_copy');
+      final copy = await _picker.copyToFile(file, '${directory.path}/${file.name}');
+      if (!mounted) return;
+      setState(() => _status = 'Copied to ${copy.path}');
     });
   }
 
@@ -169,7 +179,7 @@ class _HomePageState extends State<HomePage> {
             onToggle: _busy
                 ? null
                 : (ext) => setState(() => _extensions.contains(ext) ? _extensions.remove(ext) : _extensions.add(ext)),
-            onPick: _busy ? null : _pickFile,
+            onPick: _busy ? null : _pickFiles,
           ),
           const SizedBox(height: 12),
           _MaintenanceSection(
@@ -178,7 +188,13 @@ class _HomePageState extends State<HomePage> {
             lostFiles: _lostFiles,
           ),
           const SizedBox(height: 12),
-          _ResultSection(action: _lastAction, status: _status, error: _error, results: _results),
+          _ResultSection(
+            action: _lastAction,
+            status: _status,
+            error: _error,
+            results: _results,
+            onCopy: _busy ? null : _copyToCache,
+          ),
           if (_results.isNotEmpty) ...[
             const SizedBox(height: 12),
             FileStreamCard(picker: _picker, files: _results),
@@ -195,7 +211,7 @@ class _CameraSection extends StatelessWidget {
 
   final double quality;
   final ValueChanged<double>? onQualityChanged;
-  final void Function(CameraMediaType)? onPick;
+  final void Function(PluxMediaType)? onPick;
 
   @override
   Widget build(BuildContext context) {
@@ -223,14 +239,14 @@ class _CameraSection extends StatelessWidget {
           children: [
             Expanded(
               child: FilledButton.icon(
-                onPressed: onPick == null ? null : () => onPick!(CameraMediaType.image),
+                onPressed: onPick == null ? null : () => onPick!(PluxMediaType.image),
                 icon: const Icon(Icons.photo_camera),
                 label: const Text('Photo'),
               ),
             ),
             Expanded(
               child: FilledButton.icon(
-                onPressed: onPick == null ? null : () => onPick!(CameraMediaType.video),
+                onPressed: onPick == null ? null : () => onPick!(PluxMediaType.video),
                 icon: const Icon(Icons.videocam),
                 label: const Text('Video'),
               ),
@@ -281,7 +297,7 @@ class _GallerySection extends StatelessWidget {
   }
 }
 
-/// [PluxMediaPicker.pickFile] — any document, optionally filtered by extension.
+/// [PluxMediaPicker.pickFiles] — documents, optionally filtered by extension.
 class _FileSection extends StatelessWidget {
   const _FileSection({required this.available, required this.selected, required this.onToggle, required this.onPick});
 
@@ -294,7 +310,7 @@ class _FileSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return _Section(
       title: 'Files',
-      subtitle: 'pickFile() filters by extension. No selection means every file type is allowed.',
+      subtitle: 'pickFiles() filters by extension and honours maxLimit. No selection allows every type.',
       children: [
         Wrap(
           spacing: 8,
@@ -361,12 +377,19 @@ class _MaintenanceSection extends StatelessWidget {
 
 /// Shows what the last call returned: the status line, the error and every [PluxFile].
 class _ResultSection extends StatelessWidget {
-  const _ResultSection({required this.action, required this.status, required this.error, required this.results});
+  const _ResultSection({
+    required this.action,
+    required this.status,
+    required this.error,
+    required this.results,
+    required this.onCopy,
+  });
 
   final String? action;
   final String? status;
   final String? error;
   final List<PluxFile> results;
+  final void Function(PluxFile)? onCopy;
 
   @override
   Widget build(BuildContext context) {
@@ -378,25 +401,22 @@ class _ResultSection extends StatelessWidget {
       children: [
         if (status != null) Text(status!),
         if (error != null) Text(error!, style: TextStyle(color: colors.error)),
-        for (final file in results) _PluxFileTile(file: file),
+        for (final file in results) _PluxFileTile(file: file, onCopy: onCopy),
       ],
     );
   }
 }
 
 class _PluxFileTile extends StatelessWidget {
-  const _PluxFileTile({required this.file});
+  const _PluxFileTile({required this.file, this.onCopy});
 
   final PluxFile file;
-
-  bool get _isImage {
-    final name = file.name.toLowerCase();
-    return name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png') || name.endsWith('.heic');
-  }
+  final void Function(PluxFile)? onCopy;
 
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.bodySmall;
+    final path = file.path;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -404,23 +424,29 @@ class _PluxFileTile extends StatelessWidget {
         spacing: 12,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // [PluxFile.path] is empty for pickFile() results — nothing to preview then.
-          if (file.path.isNotEmpty && _isImage)
+          // [PluxFile.path] is null for documents — nothing for dart:io to preview then.
+          if (path != null && file.type == PluxMediaType.image)
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: Image.file(File(file.path), width: 64, height: 64, fit: BoxFit.cover),
+              child: Image.file(File(path), width: 64, height: 64, fit: BoxFit.cover),
             ),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(file.name.isEmpty ? '(no name)' : file.name),
-                Text(formatBytes(file.size), style: style),
-                if (file.path.isNotEmpty) Text('path: ${file.path}', style: style, maxLines: 2),
-                if (file.uri.isNotEmpty) Text('uri: ${file.uri}', style: style, maxLines: 2),
+                Text('${file.type.name} · ${file.mimeType} · ${formatBytes(file.size)}', style: style),
+                if (path != null) Text('path: $path', style: style, maxLines: 2),
+                Text('uri: ${file.uri}', style: style, maxLines: 2),
               ],
             ),
           ),
+          if (onCopy != null)
+            IconButton(
+              tooltip: 'copyToFile()',
+              onPressed: () => onCopy!(file),
+              icon: const Icon(Icons.save_alt),
+            ),
         ],
       ),
     );
@@ -432,9 +458,8 @@ enum _StreamStatus { idle, reading, done, cancelled, error }
 /// [PluxMediaPicker.readFileStream] — reads a picked file chunk by chunk instead of
 /// loading it into memory at once.
 ///
-/// The stream is opened by [PluxFile.uri], so it is only available for files that
-/// carry one: every pick on Android, but only `pickFile()` on iOS. On iOS the camera
-/// and the gallery return a real [PluxFile.path] instead, which `dart:io` can read.
+/// The stream is opened by [PluxFile.uri], the opaque handle every pick carries, so any result
+/// can be read this way - including documents, which have no [PluxFile.path] at all.
 class FileStreamCard extends StatefulWidget {
   const FileStreamCard({super.key, required this.picker, required this.files});
 
@@ -624,7 +649,9 @@ class _Section extends StatelessWidget {
   }
 }
 
-String formatBytes(int bytes) {
+String formatBytes(int? bytes) {
+  if (bytes == null) return 'unknown size';
+
   const units = ['B', 'KB', 'MB', 'GB'];
   var value = bytes.toDouble();
   var unit = 0;

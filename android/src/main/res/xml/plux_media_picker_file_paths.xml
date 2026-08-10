@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Scoped to the plugin's own directory: sharing the whole cache would let any cached file of the
+  host app be handed out through this provider.
+-->
+<paths>
+    <cache-path name="plux_media_picker" path="plux_media_picker/"/>
+</paths>

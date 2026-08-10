@@ -4,13 +4,24 @@ import PhotosUI
 typealias PickerFailure = (code: PluxMediaPickerResultCode, message: String)
 
 class GalleryPicker {
+    private let registry: PluxFileRegistry
+
     private var result: ((Result<PluxMediaPickerResult, Error>) -> Void)?
     private var compressionQuality: Double = 0.8
 
     /// Item providers call back on arbitrary queues, so the collected results need one owner.
     private let sync = DispatchQueue(label: "plux_media_picker.gallery")
 
-    func pickMedia(maxLimit: Int64, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
+    init(registry: PluxFileRegistry) {
+        self.registry = registry
+    }
+
+    func pickMedia(
+        maxLimit: Int64,
+        quality: Double,
+        mediaType: PluxMediaType?,
+        completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void
+    ) {
         guard result == nil else {
             // A pigeon callback must run exactly once, so the pending call is left alone.
             completion(
@@ -26,17 +37,29 @@ class GalleryPicker {
         }
 
         result = completion
-        compressionQuality = quality
+        compressionQuality = min(max(quality, 0.0), 1.0)
 
         var configuration = PHPickerConfiguration()
-        configuration.filter = .any(of: [.images, .videos])
+        configuration.filter = filter(for: mediaType)
         configuration.preferredAssetRepresentationMode = .current
-        configuration.selectionLimit = Int(maxLimit)
+        // Clamped the same way as on Android, where zero means one item and here means no limit.
+        configuration.selectionLimit = Int(max(maxLimit, 1))
 
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = self
         let topViewController = Utils.topViewController()
         topViewController?.present(picker, animated: true, completion: nil)
+    }
+
+    private func filter(for mediaType: PluxMediaType?) -> PHPickerFilter {
+        switch mediaType {
+        case .image:
+            return .images
+        case .video:
+            return .videos
+        default:
+            return .any(of: [.images, .videos])
+        }
     }
 
     private func complete(_ pickerResult: PluxMediaPickerResult) {
@@ -90,12 +113,16 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
                 return
             }
 
-            let pluxFiles = urls.map { url in
-                PluxFile(
-                    uri: url.absoluteString,
+            let pluxFiles = urls.map { url -> PluxFile in
+                let mimeType = Utils.mimeType(of: url)
+                return PluxFile(
+                    uri: self.registry.register(url: url, securityScoped: false),
                     path: url.path,
                     name: url.lastPathComponent,
-                    size: Utils.getSizeFromUrl(url)
+                    size: Utils.getSizeFromUrl(url),
+                    mimeType: mimeType,
+                    type: Utils.mediaType(of: mimeType),
+                    source: .gallery
                 )
             }
             self.complete(PluxMediaPickerResult(pluxFiles: pluxFiles, code: .success))
@@ -104,9 +131,8 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
 
     /// Moves a picked item into the plugin's cache and compresses it when asked.
     ///
-    /// The photo library hands over a throwaway file that is deleted as soon as this closure
-    /// returns, so taking it here is the one copy that cannot be avoided. Videos are moved as
-    /// they are - they are never re-encoded.
+    /// The photo library hands over a throwaway file that it deletes as soon as this closure
+    /// returns, so it has to be taken here. A video is moved as it is, never re-encoded.
     private func prepare(
         _ result: PHPickerResult,
         completion: @escaping (_ url: URL?, _ error: PickerFailure?) -> Void
@@ -133,7 +159,7 @@ extension GalleryPicker: PHPickerViewControllerDelegate {
                     return
                 }
 
-                // Falling back to the original beats failing the pick over compression.
+                // A failed compression falls back to the original instead of failing the pick.
                 completion(Utils.compressImage(at: adopted, quality: quality) ?? adopted, nil)
             } catch {
                 completion(nil, (.saveFailed, error.localizedDescription))

@@ -1,9 +1,5 @@
 package plux.plux_media_picker
 
-import CameraMediaType
-import PluxFile
-import PluxMediaPickerResult
-import PluxMediaPickerResultCode
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -22,11 +18,14 @@ import java.util.UUID
 /**
  * Captures a photo or a video straight into the plugin's cache directory.
  *
- * The camera app writes to that file itself, so there is nothing to copy afterwards. When
- * compression is requested the file is re-encoded in place, which keeps the uri handed to the
- * camera valid and leaves a single file behind instead of two. Videos are never re-encoded.
+ * The camera app writes that file itself. A still is re-encoded in place when compression is
+ * asked for; a recording is handed over as the camera produced it.
  */
-class CameraPicker(val context: Context, val cache: ImageMediaCache) {
+class CameraPicker(
+  private val context: Context,
+  private val cache: PluxMediaPickerCache,
+  private val worker: PluxWorker,
+) {
   private companion object {
     const val TAG = "PluxCameraPicker"
   }
@@ -39,7 +38,7 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
   private var pendingResult: ((Result<PluxMediaPickerResult>) -> Unit)? = null
 
   private var currentQuality: Double = 0.8
-  private var cameraMediaType: CameraMediaType? = null
+  private var cameraMediaType: PluxMediaType? = null
 
   fun onAttachedToActivity(binding: ActivityPluginBinding) {
     activity = binding.activity as? ComponentActivity
@@ -80,7 +79,7 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
   }
 
   fun pickCamera(
-    mediaType: CameraMediaType,
+    mediaType: PluxMediaType,
     quality: Double,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
@@ -117,10 +116,10 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
   private fun openCamera() {
     val type = cameraMediaType
     val launcher = when (type) {
-      CameraMediaType.IMAGE -> pickCameraPhotoLauncher
-      CameraMediaType.VIDEO -> pickCameraVideoLauncher
+      PluxMediaType.IMAGE -> pickCameraPhotoLauncher
+      PluxMediaType.VIDEO -> pickCameraVideoLauncher
       else -> {
-        complete(PluxMediaPickerResultCode.MEDIA_TYPE_GET_FAILED, "You must specify cameraMediaType")
+        complete(PluxMediaPickerResultCode.MEDIA_TYPE_GET_FAILED, "The camera records an image or a video")
         return
       }
     }
@@ -130,15 +129,15 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
       return
     }
 
-    val isImage = type == CameraMediaType.IMAGE
+    val isImage = type == PluxMediaType.IMAGE
     val extension = if (isImage) "jpg" else "mp4"
     val file = File(PluxMediaPickerUtils.cacheDir(context), "camera_${UUID.randomUUID()}.$extension")
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.flutter.image_provider", file)
+    val uri = FileProvider.getUriForFile(context, PluxMediaPickerUtils.fileProviderAuthority(context), file)
 
     cache.savePendingCameraCapture(
       uri = uri,
       path = file.absolutePath,
-      type = if (isImage) ImageMediaCache.CacheType.IMAGE else ImageMediaCache.CacheType.VIDEO,
+      type = if (isImage) PluxMediaType.IMAGE else PluxMediaType.VIDEO,
       quality = currentQuality
     )
 
@@ -154,8 +153,8 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
     val quality = cache.pendingCameraQuality()
     cache.clearPendingCameraCapture()
 
-    // The contract reports the same failure for a user who backed out and for a capture that
-    // could not be saved, so it is treated as a cancellation - the common case by far.
+    // The contract reports the same failure for a cancelled and for an unsaved capture; both are
+    // reported as a cancellation.
     if (!success) {
       path?.let { File(it).delete() }
       complete(PluxMediaPickerResultCode.SUCCESS, null)
@@ -173,27 +172,44 @@ class CameraPicker(val context: Context, val cache: ImageMediaCache) {
       return
     }
 
-    // Videos are handed over untouched; only stills are re-encoded, and only when asked.
-    if (type == ImageMediaCache.CacheType.IMAGE && quality < 1.0) {
-      if (!PluxMediaPickerUtils.compressImageFileInPlace(file, quality)) {
-        Log.w(TAG, "Keeping the original capture, compression failed")
+    val callback = pendingResult
+    pendingResult = null
+
+    worker.execute {
+      // Videos are handed over untouched; only stills are re-encoded, and only when asked.
+      if (type == PluxMediaType.IMAGE && quality < 1.0) {
+        if (!PluxMediaPickerUtils.compressImageFileInPlace(file, quality)) {
+          Log.w(TAG, "Keeping the original capture, compression failed")
+        }
+      }
+
+      val parsedUri = uri.toUri()
+      val info = PluxMediaPickerUtils.getFileInfo(context, parsedUri)
+      val name = info?.name ?: file.name
+      val mimeType = PluxMediaPickerUtils.mimeTypeOf(context, parsedUri, name)
+      val pluxFile = PluxFile(
+        uri = uri,
+        path = path,
+        name = name,
+        size = info?.size ?: file.length(),
+        mimeType = mimeType,
+        type = PluxMediaPickerUtils.mediaTypeOf(mimeType),
+        source = PluxMediaSource.CAMERA,
+      )
+
+      // The activity was recreated while the camera was open: the capture is the plugin's own
+      // file, so it is kept for getLostFiles as is.
+      if (callback == null) {
+        cache.saveLostFiles(listOf(pluxFile))
+        return@execute
+      }
+
+      worker.onMain {
+        callback.invoke(
+          Result.success(PluxMediaPickerResult(listOf(pluxFile), PluxMediaPickerResultCode.SUCCESS))
+        )
       }
     }
-
-    val parsedUri = uri.toUri()
-    val info = PluxMediaPickerUtils.getFileInfo(context, parsedUri)
-    val pluxFile = PluxFile(uri, path, info?.name ?: file.name, info?.size ?: file.length())
-
-    // The activity was recreated while the camera was open, so keep the result for getLostFiles.
-    if (pendingResult == null) {
-      cache.saveLostFiles(listOf(pluxFile))
-      return
-    }
-
-    pendingResult?.invoke(
-      Result.success(PluxMediaPickerResult(listOf(pluxFile), PluxMediaPickerResultCode.SUCCESS))
-    )
-    pendingResult = null
   }
 
   private fun complete(code: PluxMediaPickerResultCode, message: String?) {

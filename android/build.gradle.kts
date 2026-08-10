@@ -1,5 +1,5 @@
-group = "plux.emp_media_picker"
-version = "1.0-SNAPSHOT"
+group = "plux.plux_media_picker"
+version = "2.0.0"
 
 buildscript {
     val kotlinVersion = "2.3.20"
@@ -47,10 +47,6 @@ android {
     defaultConfig {
         minSdk = 24
     }
-
-    dependencies {
-        implementation("androidx.activity:activity-ktx:1.13.0")
-    }
 }
 
 kotlin {
@@ -58,6 +54,9 @@ kotlin {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
+
 dependencies {
-  implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("androidx.activity:activity-ktx:1.13.0")
+    // Used by the compressor to read and re-apply the orientation tag.
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
 }

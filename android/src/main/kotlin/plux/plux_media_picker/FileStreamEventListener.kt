@@ -1,8 +1,5 @@
 package plux.plux_media_picker
 
-import FileEventData
-import FileStreamEventsStreamHandler
-import PigeonEventSink
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -15,9 +12,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Streams the bytes behind a picked uri to Flutter.
  *
- * The read runs on a background thread: doing it on the platform thread would freeze the UI for
- * the whole transfer and, worse, would make cancellation impossible - [onCancel] is delivered on
- * that same thread and could never run.
+ * The read runs on a background thread; [onCancel] arrives on the platform thread and stops it.
  */
 class FileStreamEventListener(
   private val context: Context,
@@ -29,10 +24,7 @@ class FileStreamEventListener(
   private companion object {
     const val TAG = "PluxFileStream"
 
-    /**
-     * How many chunks may be waiting on the platform thread. Event channels have no
-     * backpressure, so without a bound a fast disk would queue the whole file in memory.
-     */
+    /** How many chunks may be waiting on the platform thread: event channels have no backpressure. */
     const val MAX_CHUNKS_IN_FLIGHT = 2
 
     /** Guards against a permanently blocked platform thread. */
@@ -45,19 +37,24 @@ class FileStreamEventListener(
   @Volatile
   private var cancelled = false
 
+  /** Lets the manager drop a session that nobody ever subscribed to. */
+  @Volatile
+  var wasListened = false
+    private set
+
   override fun onListen(p0: Any?, sink: PigeonEventSink<FileEventData>) {
     cancelled = false
+    wasListened = true
     Thread({ read(sink) }, "plux-file-stream").apply { isDaemon = true }.start()
   }
 
   override fun onCancel(p0: Any?) {
-    // Flutter sends `cancel` after every stream ends, `endOfStream` included, so this - and not
-    // the end of the read - is where the session is over. Tearing the channel down any earlier
-    // leaves that `cancel` without a handler, which Dart reports as a MissingPluginException.
+    // Flutter sends `cancel` after every stream ends, `endOfStream` included, so the session is
+    // over here rather than at the end of the read.
     cancelled = true
 
-    // Posted so the channel replies to the pending `cancel` before its handler disappears, and
-    // skipped when a new `listen` arrived in the meantime.
+    // Posted so the channel answers the pending `cancel` first, and skipped when a new `listen`
+    // arrived in the meantime.
     mainHandler.post {
       if (cancelled) {
         onFinished()
@@ -67,8 +64,7 @@ class FileStreamEventListener(
 
   private fun read(sink: PigeonEventSink<FileEventData>) {
     try {
-      // Opened here rather than at registration time: a session nobody listens to must not
-      // hold a file descriptor.
+      // Opened on the first listen, so an unused session holds no file descriptor.
       val stream: InputStream? = context.contentResolver.openInputStream(uri)
       if (stream == null) {
         finish(sink, errorMessage = "Cannot open $uri")

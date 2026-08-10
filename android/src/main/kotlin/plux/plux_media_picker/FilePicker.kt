@@ -1,8 +1,5 @@
 package plux.plux_media_picker
 
-import PluxFile
-import PluxMediaPickerResult
-import PluxMediaPickerResultCode
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,46 +9,65 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 
-class FilePicker(val context: Context) {
+class FilePicker(
+  private val context: Context,
+  private val grants: PluxDocumentGrants,
+  private val worker: PluxWorker,
+) {
   private companion object {
     const val TAG = "PluxFilePicker"
+
+    val PERSISTABLE_READ = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
   }
 
   /**
-   * `OpenDocument` does not ask for a persistable grant, so the uri would die with the process.
+   * The stock contracts do not ask for a persistable grant, so the uri would die with the process.
    * The plugin hands the uri to Dart as the only way to read the file, so it must outlive it.
    */
   private class OpenPersistableDocument : ActivityResultContracts.OpenDocument() {
-    override fun createIntent(context: Context, input: Array<String>): Intent {
-      return super.createIntent(context, input)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-    }
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+      super.createIntent(context, input).addFlags(PERSISTABLE_READ)
+  }
+
+  private class OpenPersistableDocuments : ActivityResultContracts.OpenMultipleDocuments() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+      super.createIntent(context, input).addFlags(PERSISTABLE_READ)
   }
 
   private var activity: ComponentActivity? = null
-  private var pickFileLauncher: ActivityResultLauncher<Array<String>>? = null
+  private var pickSingleLauncher: ActivityResultLauncher<Array<String>>? = null
+  private var pickMultipleLauncher: ActivityResultLauncher<Array<String>>? = null
   private var pendingResult: ((Result<PluxMediaPickerResult>) -> Unit)? = null
+  private var maxItems = 1
 
   fun onAttachedToActivity(binding: ActivityPluginBinding) {
     activity = binding.activity as? ComponentActivity
       ?: throw IllegalStateException("Activity must extend ComponentActivity to use registerForActivityResult")
 
-    pickFileLauncher = activity?.registerForActivityResult(OpenPersistableDocument()) { uri ->
-      handlePickedFile(uri)
+    pickSingleLauncher = activity?.registerForActivityResult(OpenPersistableDocument()) { uri ->
+      handlePickedFiles(listOfNotNull(uri))
+    }
+
+    pickMultipleLauncher = activity?.registerForActivityResult(OpenPersistableDocuments()) { uris ->
+      handlePickedFiles(uris)
     }
   }
 
   fun onDetachedFromActivity() {
-    pickFileLauncher?.unregister()
-    pickFileLauncher = null
+    pickSingleLauncher?.unregister()
+    pickSingleLauncher = null
+
+    pickMultipleLauncher?.unregister()
+    pickMultipleLauncher = null
     activity = null
 
     // Nothing can complete this call any more, so release the Dart future instead of hanging it.
     complete(PluxMediaPickerResultCode.LOAD_FILE_FAILED, "The picker was detached from the activity")
   }
 
-  fun pickFile(
+  fun pickFiles(
     allowedExtensions: List<String>,
+    maxLimit: Long,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
     if (pendingResult != null) {
@@ -60,14 +76,16 @@ class FilePicker(val context: Context) {
           PluxMediaPickerResult(
             emptyList(),
             PluxMediaPickerResultCode.LOAD_FILE_FAILED,
-            "Another pickFile call is already in progress"
+            "Another pickFiles call is already in progress"
           )
         )
       )
       return
     }
 
-    val launcher = pickFileLauncher
+    maxItems = maxLimit.coerceAtLeast(1L).toInt()
+
+    val launcher = if (maxItems == 1) pickSingleLauncher else pickMultipleLauncher
     if (launcher == null) {
       callback.invoke(
         Result.success(
@@ -85,30 +103,64 @@ class FilePicker(val context: Context) {
     launcher.launch(PluxMediaPickerUtils.getMimeTypes(allowedExtensions).toTypedArray())
   }
 
-  private fun handlePickedFile(uri: Uri?) {
-    // OpenDocument reports a null uri when the picker was closed without a choice.
-    if (uri == null) {
+  private fun handlePickedFiles(uris: List<Uri>) {
+    // The contracts report nothing when the picker was closed without a choice.
+    if (uris.isEmpty()) {
       complete(PluxMediaPickerResultCode.SUCCESS, null)
       return
     }
 
+    val callback = pendingResult
+    pendingResult = null
+
+    // The document chooser has no item limit of its own, so it is applied here.
+    val selected = uris.take(maxItems)
+
+    worker.execute {
+      val files = selected.mapNotNull { uri -> toPluxFile(uri) }
+
+      val result = if (files.isEmpty()) {
+        PluxMediaPickerResult(
+          emptyList(),
+          PluxMediaPickerResultCode.INVALID_FILE,
+          "Cannot read the file behind ${selected.first()}"
+        )
+      } else {
+        PluxMediaPickerResult(files, PluxMediaPickerResultCode.SUCCESS)
+      }
+
+      // A document picked while the activity was gone stays readable thanks to the persistable
+      // grant, so there is nothing to adopt - but there is also nobody to answer.
+      if (callback == null) {
+        return@execute
+      }
+
+      worker.onMain { callback.invoke(Result.success(result)) }
+    }
+  }
+
+  private fun toPluxFile(uri: Uri): PluxFile? {
     try {
       context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      grants.remember(uri)
     } catch (err: SecurityException) {
       // Not fatal: the grant still covers the current process.
       Log.w(TAG, "Cannot persist access to $uri", err)
     }
 
-    val info = PluxMediaPickerUtils.getFileInfo(context, uri)
-    if (info == null) {
-      complete(PluxMediaPickerResultCode.INVALID_FILE, "Cannot read the file behind $uri")
-      return
-    }
+    val info = PluxMediaPickerUtils.getFileInfo(context, uri) ?: return null
+    val mimeType = PluxMediaPickerUtils.mimeTypeOf(context, uri, info.name)
 
-    // The document is left where it is; readFileStream serves its bytes without a copy.
-    val file = PluxFile(uri.toString(), "", info.name, info.size)
-    pendingResult?.invoke(Result.success(PluxMediaPickerResult(listOf(file), PluxMediaPickerResultCode.SUCCESS)))
-    pendingResult = null
+    // The document is left where it is; readFileStream and copyToFile serve its bytes from there.
+    return PluxFile(
+      uri = uri.toString(),
+      path = null,
+      name = info.name,
+      size = info.size,
+      mimeType = mimeType,
+      type = PluxMediaPickerUtils.mediaTypeOf(mimeType),
+      source = PluxMediaSource.FILES,
+    )
   }
 
   private fun complete(code: PluxMediaPickerResultCode, message: String?) {

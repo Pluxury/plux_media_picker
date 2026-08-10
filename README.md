@@ -5,20 +5,22 @@ A Flutter plugin that provides a unified API to pick photos, videos, and files f
 ## Features
 
 - Uses native system pickers (no custom UI)
-- Single or multiple selection of media files
+- Single or multiple selection of media and of documents
 - Built-in image compression with adjustable quality
-- File extension filtering for the file picker
+- Media type filter for the gallery, extension filter for the file picker
+- Every result reports its mime type and what kind of content it is
 - Streaming reads of any picked file, chunk by chunk, without loading it into memory
+- Native copying, so a file that has to end up on disk never travels through Dart
 - Handles Android activity recreation (returns lost results via `getLostFiles`)
-- Copies a file only when it has to: compression is the single reason the plugin ever writes to
-  the cache, everything else is read from where the user keeps it
+- Copies a file only when it has to, and says exactly when in
+  [What every call does to the file](#what-every-call-does-to-the-file)
 
 ## Requirements
 
 | Platform | Minimum version                                          |
 | -------- | -------------------------------------------------------- |
 | Android  | `minSdk 24`, host activity must be a `ComponentActivity`  |
-| iOS      | 13.0 (CocoaPods) / 15.0 (Swift Package Manager)          |
+| iOS      | 15.0                                                      |
 
 ## Installation
 
@@ -26,7 +28,7 @@ Add this to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  plux_media_picker: ^1.0.3
+  plux_media_picker: ^2.0.0
 ```
 
 ## Setup
@@ -55,7 +57,9 @@ The plugin requests it at runtime and reports a denial as
 `PluxMediaPickerExceptionCode.permissionAccessDenied`. Picking from the gallery goes through the
 Android photo picker, which runs in a separate process and grants access to the chosen items
 only, so no storage permission is required. The `FileProvider` used for camera captures is
-declared by the plugin's own manifest.
+declared by the plugin's own manifest under the authority
+`${applicationId}.pluxmediapicker.fileprovider`, which deliberately differs from the one
+`image_picker_android` claims - two providers sharing an authority break the install.
 
 ### iOS
 
@@ -68,7 +72,7 @@ Add the following keys to `ios/Runner/Info.plist`:
 <string>We need microphone access to record video</string>
 ```
 
-`NSMicrophoneUsageDescription` is required only if you use `CameraMediaType.video`.
+`NSMicrophoneUsageDescription` is required only if you record video.
 `NSPhotoLibraryUsageDescription` is **not** needed: the gallery is shown by `PHPickerViewController`,
 which runs out of process and returns only what the user picked.
 
@@ -86,36 +90,102 @@ final picker = PluxMediaPicker();
 
 ```dart
 // Take a photo
-PluxFile? photo = await picker.pickCamera(mediaType: CameraMediaType.image, quality: 0.8);
+PluxFile? photo = await picker.pickCamera(mediaType: PluxMediaType.image, quality: 0.8);
 
 // Record a video
-PluxFile? video = await picker.pickCamera(mediaType: CameraMediaType.video, quality: 0.8);
+PluxFile? video = await picker.pickCamera(mediaType: PluxMediaType.video, quality: 0.8);
 ```
 
 `quality` is the JPEG quality in the `0.0 – 1.0` range and applies to **images only** — a
-recording is handed over exactly as the camera produced it.
+recording is handed over exactly as the camera produced it. On Android a still at `quality: 1.0`
+is not re-encoded either; on iOS the controller hands over a decoded `UIImage`, so a still always
+goes through the JPEG encoder and `quality` only decides how hard it squeezes.
 
 ### Pick from Gallery
 
 ```dart
 List<PluxFile> result = await picker.pickGallery(maxLimit: 10, quality: 0.8);
+
+// Only photos, or only videos:
+List<PluxFile> photos = await picker.pickGallery(mediaType: PluxMediaType.image);
+
+// Guarantee a PluxFile.path, for a preview widget or another plugin:
+List<PluxFile> files = await picker.pickGallery(asFile: true);
 ```
 
-An image is copied only when it has to be re-encoded, that is when `quality < 1.0`. Videos and
-full quality images keep their original location.
+By default an image is copied only when it has to be re-encoded, that is when `quality < 1.0`;
+videos and full quality images keep their original location and are read with `readFileStream`.
+
+Pass `asFile: true` when the result has to be a real file anyway. The copy then happens inside the
+pick, instead of a `copyToFile` call per item afterwards.
 
 ### Pick from File System
 
 ```dart
 // Pass extensions without a leading dot; an empty list allows any file type.
-PluxFile? result = await picker.pickFile(allowedExtensions: ['pdf', 'txt']);
+List<PluxFile> result = await picker.pickFiles(allowedExtensions: ['pdf', 'txt']);
+
+// Several documents at once:
+List<PluxFile> many = await picker.pickFiles(maxLimit: 5);
 ```
 
-The document is never copied, so `PluxFile.path` is empty and `PluxFile.uri` is the only handle —
-read it with `readFileStream`.
+Documents are never copied, so `PluxFile.path` is null and `PluxFile.uri` is the only handle —
+read it with `readFileStream`, or materialise it with `copyToFile`.
 
 Extensions are mapped to MIME types on Android and to `UTType`s on iOS; ones that cannot be
 resolved are logged and skipped, and if none of them resolve the picker shows all files.
+
+### `uri` and `path`
+
+`PluxFile.uri` is an **opaque handle**: always set, always what `readFileStream` expects, and valid
+until `clearCache`. What it holds differs by platform, and the caller is not meant to care.
+
+On Android it is the platform uri itself - a photo picker or SAF `content://`, or a `file://` for
+what the plugin wrote. It is readable as is, and `pickFiles` takes a persistable grant so it keeps
+working after a restart.
+
+On iOS it is a `plux://` token backed by a bookmark. A url vended by `UIDocumentPickerViewController`
+carries a sandbox extension that belongs to that url instance: hand it over as a string and the
+rebuilt url can no longer enter the security scope, which is what makes an iCloud Drive document
+unreadable. A bookmark taken while the scope is open keeps the access, and it also survives a
+relaunch, which a scoped url does not.
+
+`PluxFile.path` is set only when a real file exists that `dart:io` may open, so it is null exactly
+where nothing was copied.
+
+### What every call does to the file
+
+"Copy" below means the plugin writes the whole content somewhere new. A *move* is not a copy: it
+only renames the entry, and it falls back to a copy across volumes. A *re-encode* produces new
+bytes by definition, so it is counted separately.
+
+| Call | Platform | Case | What the plugin does | `path` | Copy |
+| --- | --- | --- | --- | --- | --- |
+| `pickCamera(image, quality < 1.0)` | Android | – | the camera writes into the plugin cache, the still is re-encoded in place | set | re-encode, one file |
+| `pickCamera(image, quality = 1.0)` | Android | – | the camera writes into the plugin cache | set | no |
+| `pickCamera(video)` | Android | – | the camera writes into the plugin cache | set | no |
+| `pickCamera(image)` | iOS | – | the controller hands over a `UIImage`, so it is always encoded to JPEG in the plugin cache | set | one write, no original file exists |
+| `pickCamera(video)` | iOS | – | the recording is moved into the plugin cache | set | move |
+| `pickGallery(asFile: false)` | Android | video, or image at `quality = 1.0` | nothing, the photo picker uri is returned as is | **null** | **no** |
+| `pickGallery(asFile: false)` | Android | image at `quality < 1.0` | re-encoded into the plugin cache | set | re-encode |
+| `pickGallery(asFile: true)` | Android | video, or image at `quality = 1.0` | copied into the plugin cache | set | yes |
+| `pickGallery(asFile: true)` | Android | image at `quality < 1.0` | re-encoded into the plugin cache, nothing extra | set | re-encode |
+| `pickGallery(...)` | iOS | image at `quality < 1.0` | the item provider file is adopted, then re-encoded | set | move + re-encode |
+| `pickGallery(...)` | iOS | everything else | the item provider file is adopted into the plugin cache | set | move |
+| `pickFiles(...)` | both | – | nothing, the document stays where the user keeps it | **null** | **no** |
+| `readFileStream(uri)` | both | – | opens a native reader and emits chunks | – | **no** |
+| `copyToFile(file, path)` | both | – | copies the content natively to `path` | set on the returned file | yes |
+| `getLostFiles()` | Android | camera result | the capture is already the plugin's own file | set | no |
+| `getLostFiles()` | Android | gallery result | copied into the plugin cache at pick time, because the grant dies with the process | set | yes |
+| `getLostFiles()` | iOS | – | always empty | – | no |
+| `clearCache()` | both | – | deletes the plugin's own files, forgets the handles, releases the document grants | – | – |
+
+`asFile` on iOS changes nothing: a gallery item is always adopted into the cache, because the photo
+library deletes its own copy as soon as the pick is delivered.
+
+So the plugin writes new bytes in exactly three situations: an image is re-encoded, `asFile` or
+`copyToFile` asks for a file that does not exist yet, and a gallery pick has to be kept for
+`getLostFiles`. Everything else is either a move or a plain read of the original.
 
 ### Reading a file as a stream
 
@@ -150,26 +220,25 @@ final stream = await picker.readFileStream(result.uri, bufferSize: 4 * 1024 * 10
 ```
 
 Each call creates its own stream, so several files can be read at the same time, and the channel
-is torn down as soon as the stream ends or is cancelled. If the native side cannot open the uri,
-the call throws `PluxMediaPickerExceptionCode.fileStreamCreationFailed`.
+is torn down as soon as the stream ends or is cancelled. A stream that is opened and never
+listened to is dropped after a minute. If the handle cannot be resolved, the call throws
+`PluxMediaPickerExceptionCode.fileStreamCreationFailed`; a failure to read the bytes is reported
+on the stream's `onError`.
 
-### `uri` and `path`
+### Copying a file
 
-`PluxFile.uri` is always set and is what `readFileStream` needs. `PluxFile.path` is set only when
-the plugin actually created a file, so it is empty exactly where nothing was copied:
+When something else needs a real file — another plugin, a converter, a preview widget — let the
+platform copy it:
 
-| Source        | `uri`                     | `path`                                        |
-| ------------- | ------------------------- | --------------------------------------------- |
-| `pickCamera`  | always                    | always (the capture is the plugin's own file) |
-| `pickGallery` | always                    | only for re-encoded images on Android; always on iOS |
-| `pickFile`    | always                    | never                                         |
+```dart
+final copy = await picker.copyToFile(result, '${directory.path}/${result.name}');
+final file = File(copy.path!);
+```
 
-When `path` is empty, `dart:io` cannot open the file — on Android the uri belongs to another app,
-and on iOS it is security scoped. Use `readFileStream` instead.
-
-How long a `pickFile` uri stays readable differs by platform: Android takes a persistable grant,
-so it survives a restart until `clearCache` releases it, while on iOS the scoped url is valid for
-the current run of the app only. Do not store it as a long lived reference on iOS.
+`copyToFile` never moves the bytes through Dart. Streaming a 200 MB video only to write it back to
+disk would push every byte across the platform channel in ~800 messages; this does the same work
+in one native pass. Use `readFileStream` when the content is only passed through, and `copyToFile`
+when a `File` is genuinely required.
 
 ### Recovering Lost Results (Android only)
 
@@ -182,13 +251,16 @@ void initState() {
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     List<PluxFile> lostFiles = await picker.getLostFiles();
     if (lostFiles.isNotEmpty) {
-      // handle the recovered files - they carry a uri and can be streamed
+      // handle the recovered files - they carry a handle and can be streamed or copied
     }
   });
 }
 ```
 
-A recovered result is reported once and then forgotten. On iOS this always returns an empty list.
+A recovered result is reported once and then forgotten, and each file remembers which picker
+produced it in `PluxFile.source`, so it can be handed back to the call it belongs to. Gallery picks
+are copied into the plugin's cache before being stored, because a photo picker grant does not
+outlive the process. On iOS this always returns an empty list.
 
 ### Clearing the cache
 
@@ -199,28 +271,27 @@ cache. Once you have copied what you need, drop them:
 await picker.clearCache();
 ```
 
-Only the plugin's own files are removed; the rest of the app cache is left alone. Any
-`PluxFile.path` from an earlier pick becomes invalid afterwards. On Android the call also
-releases the access granted to documents picked with `pickFile`, so uris returned earlier stop
-working.
+Only the plugin's own files are removed; the rest of the app cache is left alone. It also gives back
+the document grants it took and, on iOS, forgets every handle, so a `PluxFile.uri` from an earlier
+pick stops working — call it when nothing picked so far is still in use, typically at app start.
 
 ## Return Values & Error Handling
 
 - `pickCamera` returns `null` if the user cancels.
-- `pickGallery` returns an empty list `[]` if nothing is selected.
-- `pickFile` returns `null` if nothing is selected.
+- `pickGallery` and `pickFiles` return an empty list `[]` if nothing was selected. A cancellation
+  is deliberately reported the same way, since there is nothing to handle differently.
 - All three throw `PluxMediaPickerException` on failure (denied permission, compression or save
   error); wrap calls in `try-catch`.
 - Calling a picker while another call of the same kind is pending fails the new call instead of
   abandoning the previous one.
-- `readFileStream` throws `PluxMediaPickerException` if the stream cannot be created, and
+- `readFileStream` throws `PluxMediaPickerException` if the handle cannot be resolved, and
   forwards read errors to the stream's `onError`.
 
 ```dart
 try {
   final file = await picker.pickCamera();
 } on PluxMediaPickerException catch (ex) {
-  debugPrint('${ex.code}: ${ex.description}');
+  debugPrint('$ex');
 }
 ```
 
@@ -230,26 +301,34 @@ try {
 
 ## API Reference
 
-| Method            | Parameters                                                              | Returns                     | Description                                                    |
-| ----------------- | ----------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------- |
-| `pickCamera`      | `mediaType: CameraMediaType` (default `image`), `quality: double` (0.8) | `Future<PluxFile?>`         | Opens the camera for a single media file.                      |
-| `pickGallery`     | `maxLimit: int` (default 10), `quality: double` (default 0.8)           | `Future<List<PluxFile>>`    | Opens the gallery for media selection.                         |
-| `pickFile`        | `allowedExtensions: List<String>` (default `[]`)                        | `Future<PluxFile?>`         | Opens the file manager.                                        |
-| `readFileStream`  | `uri: String`, `bufferSize: int` (default 256 KB)                       | `Future<Stream<Uint8List>>` | Reads the file behind a `PluxFile.uri` in chunks.              |
-| `getLostFiles`    | –                                                                       | `Future<List<PluxFile>>`    | Retrieves files selected before activity recreation (Android). |
-| `clearCache`      | –                                                                       | `Future<bool>`              | Clears the files the plugin created.                           |
+| Method            | Parameters                                                                              | Returns                     | Description                                                    |
+| ----------------- | --------------------------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------- |
+| `pickCamera`      | `mediaType: PluxMediaType` (default `image`), `quality: double` (0.8)                    | `Future<PluxFile?>`         | Opens the camera for a single media file.                      |
+| `pickGallery`     | `maxLimit: int` (10), `quality: double` (0.8), `mediaType: PluxMediaType?`, `asFile: bool` (false) | `Future<List<PluxFile>>` | Opens the gallery for media selection.                    |
+| `pickFiles`       | `allowedExtensions: List<String>` (`[]`), `maxLimit: int` (1)                            | `Future<List<PluxFile>>`    | Opens the file manager.                                        |
+| `readFileStream`  | `uri: String`, `bufferSize: int` (256 KB)                                                | `Future<Stream<Uint8List>>` | Reads the file behind a `PluxFile.uri` in chunks.              |
+| `copyToFile`      | `file: PluxFile`, `destinationPath: String`                                              | `Future<PluxFile>`          | Copies the content natively and describes the copy.            |
+| `getLostFiles`    | –                                                                                        | `Future<List<PluxFile>>`    | Retrieves files selected before activity recreation (Android). |
+| `clearCache`      | –                                                                                        | `Future<bool>`              | Clears the files the plugin created and forgets every handle.  |
+
+`pickCamera` and `pickGallery` reject `PluxMediaType.file` with an `ArgumentError`: documents are
+what `pickFiles` is for.
 
 ### `PluxFile`
 
-| Field  | Description                                                     |
-| ------ | --------------------------------------------------------------- |
-| `uri`  | Platform uri, always set; the handle `readFileStream` expects    |
-| `path` | Absolute file path, set only when the plugin created a file      |
-| `name` | File name with extension                                         |
-| `size` | Size in bytes                                                    |
+| Field      | Description                                                             |
+| ---------- | ----------------------------------------------------------------------- |
+| `uri`      | Opaque handle, always set; what `readFileStream` and `copyToFile` expect |
+| `path`     | Absolute file path, null when the plugin created no file                 |
+| `name`     | File name with extension                                                 |
+| `size`     | Size in bytes, null when the source does not report one                  |
+| `mimeType` | Reported by the platform, not guessed from the name                      |
+| `type`     | `image`, `video` or `file`                                               |
+| `source`   | Which picker produced it: `camera`, `gallery` or `files`                 |
 
 ## Example
 
 The app in [`example/`](example/lib/main.dart) exercises every method: camera photo and video with a quality
-slider, gallery multi-select with a limit, file picking with an extension filter, streamed reads
-with a chunk size selector, progress and cancellation, lost-file recovery and cache clearing.
+slider, gallery multi-select with a limit, file picking with an extension filter, native copying,
+streamed reads with a chunk size selector, progress and cancellation, lost-file recovery and cache
+clearing.

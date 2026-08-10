@@ -195,10 +195,19 @@ enum PluxMediaPickerResultCode: Int, CaseIterable {
   case mediaTypeGetFailed = 7
 }
 
-enum CameraMediaType: Int, CaseIterable {
-  case any = 0
-  case image = 1
-  case video = 2
+/// What kind of content a file holds. Doubles as the filter for the pickers.
+enum PluxMediaType: Int, CaseIterable {
+  case image = 0
+  case video = 1
+  case file = 2
+}
+
+/// Which picker produced a file. Lets a result recovered by `getLostFiles` be handed back to the
+/// call it belongs to instead of to whichever picker happens to run first.
+enum PluxMediaSource: Int, CaseIterable {
+  case camera = 0
+  case gallery = 1
+  case files = 2
 }
 
 /// Generated class from Pigeon that represents data sent in messages.
@@ -248,25 +257,38 @@ struct PluxMediaPickerResult: Hashable, CustomStringConvertible {
 
 /// Generated class from Pigeon that represents data sent in messages.
 struct PluxFile: Hashable, CustomStringConvertible {
-  /// The uri by which the file can be read on Android
+  /// Opaque handle to the content. Only the plugin knows what it points at - a content uri on
+  /// Android, a security scoped bookmark on iOS - and it is what [readFileStream] and
+  /// [copyToFile] expect.
   var uri: String
-  var path: String
+  /// Absolute path, set only when a real file exists that `dart:io` may open.
+  var path: String? = nil
   var name: String
-  var size: Int64
+  /// Size in bytes, null when the source does not report one.
+  var size: Int64? = nil
+  var mimeType: String
+  var type: PluxMediaType
+  var source: PluxMediaSource
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> PluxFile? {
     let uri = pigeonVar_list[0] as! String
-    let path = pigeonVar_list[1] as! String
+    let path: String? = nilOrValue(pigeonVar_list[1])
     let name = pigeonVar_list[2] as! String
-    let size = pigeonVar_list[3] as! Int64
+    let size: Int64? = nilOrValue(pigeonVar_list[3])
+    let mimeType = pigeonVar_list[4] as! String
+    let type = pigeonVar_list[5] as! PluxMediaType
+    let source = pigeonVar_list[6] as! PluxMediaSource
 
     return PluxFile(
       uri: uri,
       path: path,
       name: name,
-      size: size
+      size: size,
+      mimeType: mimeType,
+      type: type,
+      source: source
     )
   }
   func toList() -> [Any?] {
@@ -275,13 +297,16 @@ struct PluxFile: Hashable, CustomStringConvertible {
       path,
       name,
       size,
+      mimeType,
+      type,
+      source,
     ]
   }
   static func == (lhs: PluxFile, rhs: PluxFile) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return messagesPigeonInternal.deepEquals(lhs.uri, rhs.uri) && messagesPigeonInternal.deepEquals(lhs.path, rhs.path) && messagesPigeonInternal.deepEquals(lhs.name, rhs.name) && messagesPigeonInternal.deepEquals(lhs.size, rhs.size)
+    return messagesPigeonInternal.deepEquals(lhs.uri, rhs.uri) && messagesPigeonInternal.deepEquals(lhs.path, rhs.path) && messagesPigeonInternal.deepEquals(lhs.name, rhs.name) && messagesPigeonInternal.deepEquals(lhs.size, rhs.size) && messagesPigeonInternal.deepEquals(lhs.mimeType, rhs.mimeType) && messagesPigeonInternal.deepEquals(lhs.type, rhs.type) && messagesPigeonInternal.deepEquals(lhs.source, rhs.source)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -290,10 +315,13 @@ struct PluxFile: Hashable, CustomStringConvertible {
     messagesPigeonInternal.deepHash(value: path, hasher: &hasher)
     messagesPigeonInternal.deepHash(value: name, hasher: &hasher)
     messagesPigeonInternal.deepHash(value: size, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: mimeType, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: type, hasher: &hasher)
+    messagesPigeonInternal.deepHash(value: source, hasher: &hasher)
   }
 
   public var description: String {
-    return "PluxFile(uri: \(String(describing: uri)), path: \(String(describing: path)), name: \(String(describing: name)), size: \(String(describing: size)))"
+    return "PluxFile(uri: \(String(describing: uri)), path: \(String(describing: path)), name: \(String(describing: name)), size: \(String(describing: size)), mimeType: \(String(describing: mimeType)), type: \(String(describing: type)), source: \(String(describing: source)))"
   }
 }
 
@@ -344,14 +372,20 @@ private class MessagesPigeonCodecReader: FlutterStandardReader {
     case 130:
       let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
       if let enumResultAsInt = enumResultAsInt {
-        return CameraMediaType(rawValue: enumResultAsInt)
+        return PluxMediaType(rawValue: enumResultAsInt)
       }
       return nil
     case 131:
-      return PluxMediaPickerResult.fromList(self.readValue() as! [Any?])
+      let enumResultAsInt: Int? = nilOrValue(self.readValue() as! Int?)
+      if let enumResultAsInt = enumResultAsInt {
+        return PluxMediaSource(rawValue: enumResultAsInt)
+      }
+      return nil
     case 132:
-      return PluxFile.fromList(self.readValue() as! [Any?])
+      return PluxMediaPickerResult.fromList(self.readValue() as! [Any?])
     case 133:
+      return PluxFile.fromList(self.readValue() as! [Any?])
+    case 134:
       return FileEventData.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
@@ -364,17 +398,20 @@ private class MessagesPigeonCodecWriter: FlutterStandardWriter {
     if let value = value as? PluxMediaPickerResultCode {
       super.writeByte(129)
       super.writeValue(value.rawValue)
-    } else if let value = value as? CameraMediaType {
+    } else if let value = value as? PluxMediaType {
       super.writeByte(130)
       super.writeValue(value.rawValue)
-    } else if let value = value as? PluxMediaPickerResult {
+    } else if let value = value as? PluxMediaSource {
       super.writeByte(131)
-      super.writeValue(value.toList())
-    } else if let value = value as? PluxFile {
+      super.writeValue(value.rawValue)
+    } else if let value = value as? PluxMediaPickerResult {
       super.writeByte(132)
       super.writeValue(value.toList())
-    } else if let value = value as? FileEventData {
+    } else if let value = value as? PluxFile {
       super.writeByte(133)
+      super.writeValue(value.toList())
+    } else if let value = value as? FileEventData {
+      super.writeByte(134)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -401,9 +438,12 @@ var messagesPigeonMethodCodec = FlutterStandardMethodCodec(readerWriter: Message
 
 /// Generated protocol from Pigeon that represents a handler of messages from Flutter.
 protocol PluxMediaPickerApi {
-  func pickCamera(mediaType: CameraMediaType, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
-  func pickGallery(maxLimit: Int64, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
-  func pickFile(allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  func pickCamera(mediaType: PluxMediaType, quality: Double, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  func pickGallery(maxLimit: Int64, quality: Double, mediaType: PluxMediaType?, asFile: Bool, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  func pickFiles(allowedExtensions: [String], maxLimit: Int64, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
+  /// Copies the content behind [uri] to [destinationPath] without the bytes ever crossing into
+  /// Dart, and reports the resulting file as coming from [source].
+  func copyToFile(uri: String, destinationPath: String, source: PluxMediaSource, completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void)
   func readFileStream(uri: String, sessionId: String, bufferSize: Int64) throws -> String?
   func getLostFiles() throws -> PluxMediaPickerResult
   func clearCache() throws -> Bool
@@ -419,7 +459,7 @@ class PluxMediaPickerApiSetup {
     if let api = api {
       pickCameraChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
-        let mediaTypeArg = args[0] as! CameraMediaType
+        let mediaTypeArg = args[0] as! PluxMediaType
         let qualityArg = args[1] as! Double
         api.pickCamera(mediaType: mediaTypeArg, quality: qualityArg) { result in
           switch result {
@@ -439,7 +479,9 @@ class PluxMediaPickerApiSetup {
         let args = message as! [Any?]
         let maxLimitArg = args[0] as! Int64
         let qualityArg = args[1] as! Double
-        api.pickGallery(maxLimit: maxLimitArg, quality: qualityArg) { result in
+        let mediaTypeArg: PluxMediaType? = nilOrValue(args[2])
+        let asFileArg = args[3] as! Bool
+        api.pickGallery(maxLimit: maxLimitArg, quality: qualityArg, mediaType: mediaTypeArg, asFile: asFileArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -451,12 +493,13 @@ class PluxMediaPickerApiSetup {
     } else {
       pickGalleryChannel.setMessageHandler(nil)
     }
-    let pickFileChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFile\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    let pickFilesChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.pickFiles\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
-      pickFileChannel.setMessageHandler { message, reply in
+      pickFilesChannel.setMessageHandler { message, reply in
         let args = message as! [Any?]
         let allowedExtensionsArg = args[0] as! [String]
-        api.pickFile(allowedExtensions: allowedExtensionsArg) { result in
+        let maxLimitArg = args[1] as! Int64
+        api.pickFiles(allowedExtensions: allowedExtensionsArg, maxLimit: maxLimitArg) { result in
           switch result {
           case .success(let res):
             reply(wrapResult(res))
@@ -466,7 +509,28 @@ class PluxMediaPickerApiSetup {
         }
       }
     } else {
-      pickFileChannel.setMessageHandler(nil)
+      pickFilesChannel.setMessageHandler(nil)
+    }
+    /// Copies the content behind [uri] to [destinationPath] without the bytes ever crossing into
+    /// Dart, and reports the resulting file as coming from [source].
+    let copyToFileChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.copyToFile\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      copyToFileChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let uriArg = args[0] as! String
+        let destinationPathArg = args[1] as! String
+        let sourceArg = args[2] as! PluxMediaSource
+        api.copyToFile(uri: uriArg, destinationPath: destinationPathArg, source: sourceArg) { result in
+          switch result {
+          case .success(let res):
+            reply(wrapResult(res))
+          case .failure(let error):
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      copyToFileChannel.setMessageHandler(nil)
     }
     let readFileStreamChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.plux_media_picker.PluxMediaPickerApi.readFileStream\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {

@@ -20,10 +20,15 @@ object PluxMediaPickerUtils {
   private const val CSV_EXTENSION = "csv"
   private const val CSV_MIME_TYPE = "text/csv"
 
+  private const val FALLBACK_MIME_TYPE = "application/octet-stream"
+
   /** Name of the plugin's own directory inside [Context.getCacheDir]. */
   private const val CACHE_DIR_NAME = "plux_media_picker"
 
-  data class FileInfo(val name: String, val size: Long)
+  /** Must match the authority declared in the plugin's manifest. */
+  private const val FILE_PROVIDER_SUFFIX = ".pluxmediapicker.fileprovider"
+
+  data class FileInfo(val name: String, val size: Long?)
 
   /**
    * The media behind a picked uri.
@@ -32,6 +37,8 @@ object PluxMediaPickerUtils {
    * can be read as is, it stays null and no copy is made.
    */
   data class ProcessedMedia(val uri: Uri, val path: String?)
+
+  fun fileProviderAuthority(context: Context): String = context.packageName + FILE_PROVIDER_SUFFIX
 
   /**
    * The plugin never writes outside this directory, so clearing the cache drops its files
@@ -73,13 +80,11 @@ object PluxMediaPickerUtils {
   /**
    * Prepares a picked [uri] for Flutter.
    *
-   * Compression is the only reason to create a file, because it produces new bytes. Everything
-   * else - videos, documents and images picked at full quality - keeps the original uri, which
-   * [FileStreamEventListener] reads directly without a copy.
+   * Only an image below full quality is re-encoded into the cache; videos and full quality images
+   * keep their original uri. Runs off the main thread.
    */
   fun processUri(context: Context, uri: Uri, quality: Double): ProcessedMedia {
-    val mimeType = context.contentResolver.getType(uri)
-    val isImage = mimeType?.startsWith("image/") ?: false
+    val isImage = mimeTypeOf(context, uri, null).startsWith("image/")
 
     if (!isImage || quality >= 1.0) {
       return ProcessedMedia(uri, null)
@@ -89,6 +94,44 @@ object PluxMediaPickerUtils {
     val compressed = compressImageToCache(context, uri, quality) ?: return ProcessedMedia(uri, null)
 
     return ProcessedMedia(Uri.fromFile(compressed), compressed.absolutePath)
+  }
+
+  /**
+   * The mime type of [uri], asking the provider first and falling back to the extension of
+   * [fallbackName] - or of the uri itself - when it does not report one.
+   */
+  fun mimeTypeOf(context: Context, uri: Uri, fallbackName: String?): String {
+    val reported = try {
+      context.contentResolver.getType(uri)
+    } catch (err: Exception) {
+      Log.w(TAG, "Cannot read the mime type of $uri", err)
+      null
+    }
+    if (!reported.isNullOrEmpty()) return reported
+
+    val name = fallbackName ?: uri.lastPathSegment.orEmpty()
+    val extension = name.substringAfterLast('.', "").lowercase()
+    if (extension.isEmpty()) return FALLBACK_MIME_TYPE
+
+    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: FALLBACK_MIME_TYPE
+  }
+
+  fun mediaTypeOf(mimeType: String): PluxMediaType = when {
+    mimeType.startsWith("image/") -> PluxMediaType.IMAGE
+    mimeType.startsWith("video/") -> PluxMediaType.VIDEO
+    else -> PluxMediaType.FILE
+  }
+
+  /** Streams the content of [uri] into [destination] without the bytes crossing into Dart. */
+  fun copyToFile(context: Context, uri: Uri, destination: File) {
+    destination.parentFile?.mkdirs()
+
+    val input = context.contentResolver.openInputStream(uri)
+      ?: throw IllegalStateException("Cannot open $uri")
+
+    input.use { source ->
+      FileOutputStream(destination).use { target -> source.copyTo(target) }
+    }
   }
 
   fun getFileInfo(context: Context, uri: Uri): FileInfo? {
@@ -132,9 +175,9 @@ object PluxMediaPickerUtils {
   }
 
   /**
-   * Re-encodes [file] in place, which keeps the uri already handed to the camera valid and
-   * avoids leaving a second copy behind. Returns false when the image could not be decoded,
-   * leaving the original untouched.
+   * Re-encodes [file] in place, so the uri already handed to the camera stays valid.
+   *
+   * Returns false when the image could not be decoded, leaving the original untouched.
    */
   fun compressImageFileInPlace(file: File, quality: Double): Boolean {
     val bitmap = decodeBitmap { options -> BitmapFactory.decodeFile(file.absolutePath, options) }
@@ -158,14 +201,15 @@ object PluxMediaPickerUtils {
     }
   }
 
-  private fun descriptorLength(context: Context, uri: Uri): Long {
+  /** Null rather than zero: an unreported size must not look like an empty file. */
+  private fun descriptorLength(context: Context, uri: Uri): Long? {
     return try {
       context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
-        descriptor.length.takeIf { it >= 0 } ?: 0L
-      } ?: 0L
+        descriptor.length.takeIf { it >= 0 }
+      }
     } catch (err: Exception) {
       Log.w(TAG, "Cannot measure $uri", err)
-      0L
+      null
     }
   }
 
@@ -190,10 +234,7 @@ object PluxMediaPickerUtils {
     }
   }
 
-  /**
-   * Decodes at full resolution and steps down only when the device runs out of memory, so a
-   * large capture degrades instead of crashing the app.
-   */
+  /** Decodes at full resolution and steps down only when the device runs out of memory. */
   private fun decodeBitmap(decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
     var sampleSize = 1
     while (sampleSize <= 8) {

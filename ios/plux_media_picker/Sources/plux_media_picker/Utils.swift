@@ -8,6 +8,8 @@ enum Utils {
     /// belong to the host app or to another plugin.
     private static let cacheDirectoryName = "plux_media_picker"
 
+    private static let fallbackMimeType = "application/octet-stream"
+
     static func resolveCustomContentTypes(_ allowedExtensions: [String]) -> [UTType] {
         allowedExtensions.compactMap { ext in
             let sanitized = ext.hasPrefix(".") ? String(ext.dropFirst()) : ext
@@ -64,9 +66,7 @@ enum Utils {
 
     /// Takes ownership of a file handed over by the system.
     ///
-    /// Item providers delete their copy as soon as the completion handler returns, so the file
-    /// has to be taken now. A move avoids a second copy; copying is only the fallback when the
-    /// two locations are not on the same volume.
+    /// A move keeps it to a single operation; copying is the fallback across volumes.
     static func adoptFile(at source: URL, preferredName: String?) throws -> URL {
         let name = preferredName?.isEmpty == false ? preferredName! : source.lastPathComponent
         let destination = try destinationURL(for: name)
@@ -86,8 +86,22 @@ enum Utils {
         return destination
     }
 
-    /// Re-encodes an image as JPEG. Returns nil when the file is not a decodable image, in which
-    /// case the caller keeps the original instead of failing the whole pick.
+    /// Copies `source` to `destination`, replacing whatever was there, without the bytes
+    /// crossing into Dart.
+    static func copy(from source: URL, to destination: URL) throws {
+        let directory = destination.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    /// Re-encodes an image as JPEG. Returns nil when the file is not a decodable image.
     static func compressImage(at source: URL, quality: Double) -> URL? {
         guard let data = try? Data(contentsOf: source),
               let image = UIImage(data: data),
@@ -104,6 +118,10 @@ enum Utils {
         // The original was only an intermediate step towards the compressed file.
         try? FileManager.default.removeItem(at: source.deletingLastPathComponent())
         return destination
+    }
+
+    static func isCameraAvailable() -> Bool {
+        UIImagePickerController.isSourceTypeAvailable(.camera)
     }
 
     static func checkCameraPermission(completion: @escaping (Bool) -> Void) {
@@ -124,23 +142,31 @@ enum Utils {
         }
     }
 
-    static func getMediaTypes(_ mediaType: CameraMediaType) -> [String] {
+    static func getMediaTypes(_ mediaType: PluxMediaType) -> [String] {
         switch mediaType {
-        case .any:
-            return [
-                UTType.movie.identifier,
-                UTType.image.identifier
-            ]
         case .image:
             return [UTType.image.identifier]
         case .video:
             return [UTType.movie.identifier]
+        case .file:
+            // The camera cannot record "a file"; the caller is rejected before it gets here.
+            return [UTType.image.identifier]
         }
     }
 
-    static func getSizeFromUrl(_ url: URL) -> Int64 {
-        // A document picked without copying is security scoped, so the size cannot be read
-        // until access is granted - and access has to stay open until the read is done.
+    static func mimeType(of url: URL) -> String {
+        UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? fallbackMimeType
+    }
+
+    static func mediaType(of mimeType: String) -> PluxMediaType {
+        if mimeType.hasPrefix("image/") { return .image }
+        if mimeType.hasPrefix("video/") { return .video }
+        return .file
+    }
+
+    /// Null rather than zero: an unreadable size must not look like an empty file.
+    static func getSizeFromUrl(_ url: URL) -> Int64? {
+        // A document opened in place is security scoped: access is held for the whole read.
         let accessGranted = url.startAccessingSecurityScopedResource()
         defer {
             if accessGranted {
@@ -162,6 +188,6 @@ enum Utils {
             debugPrint("Failed to get file size for \(url): \(error.localizedDescription)")
         }
 
-        return 0
+        return nil
     }
 }

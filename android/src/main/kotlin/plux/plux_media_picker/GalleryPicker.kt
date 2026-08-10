@@ -1,15 +1,15 @@
 package plux.plux_media_picker
 
-import PluxFile
-import PluxMediaPickerResult
-import PluxMediaPickerResultCode
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import java.io.File
+import java.util.UUID
 
 /**
  * Wraps the Android photo picker.
@@ -17,7 +17,15 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
  * The picker runs in a separate system process and grants access to exactly the items the user
  * chose, so no storage permission is involved
  */
-class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
+class GalleryPicker(
+  private val context: Context,
+  private val cache: PluxMediaPickerCache,
+  private val worker: PluxWorker,
+) {
+  private companion object {
+    const val TAG = "PluxGalleryPicker"
+  }
+
   private var activity: ComponentActivity? = null
   private var pickSingleLauncher: ActivityResultLauncher<PickVisualMediaRequest>? = null
   private var pickMultipleLauncher: ActivityResultLauncher<PickVisualMediaRequest>? = null
@@ -25,6 +33,7 @@ class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
   private var pendingResult: ((Result<PluxMediaPickerResult>) -> Unit)? = null
   private var maxItems = 10
   private var currentQuality: Double = 0.8
+  private var currentAsFile = false
 
   fun onAttachedToActivity(binding: ActivityPluginBinding) {
     activity = binding.activity as? ComponentActivity
@@ -55,6 +64,8 @@ class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
   fun pickGallery(
     maxLimit: Long,
     quality: Double,
+    mediaType: PluxMediaType?,
+    asFile: Boolean,
     callback: (Result<PluxMediaPickerResult>) -> Unit
   ) {
     if (pendingResult != null) {
@@ -72,6 +83,7 @@ class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
 
     maxItems = maxLimit.coerceAtLeast(1L).toInt()
     currentQuality = quality.coerceIn(0.0, 1.0)
+    currentAsFile = asFile
 
     val launcher = if (maxItems == 1) pickSingleLauncher else pickMultipleLauncher
     if (launcher == null) {
@@ -88,10 +100,17 @@ class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
     }
 
     pendingResult = callback
+
+    val visualType = when (mediaType) {
+      PluxMediaType.IMAGE -> ActivityResultContracts.PickVisualMedia.ImageOnly
+      PluxMediaType.VIDEO -> ActivityResultContracts.PickVisualMedia.VideoOnly
+      else -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+    }
+
     val request = if (maxItems == 1) {
-      PickVisualMediaRequest()
+      PickVisualMediaRequest(mediaType = visualType)
     } else {
-      PickVisualMediaRequest(maxItems = maxItems)
+      PickVisualMediaRequest(mediaType = visualType, maxItems = maxItems)
     }
     launcher.launch(request)
   }
@@ -103,29 +122,67 @@ class GalleryPicker(val context: Context, val cache: ImageMediaCache) {
       return
     }
 
-    val files = uris.map { uri -> toPluxFile(uri) }
-
-    // The activity was recreated while the picker was open, so keep the result for getLostFiles.
-    if (pendingResult == null) {
-      cache.saveLostFiles(files)
-      return
-    }
-
-    pendingResult?.invoke(Result.success(PluxMediaPickerResult(files, PluxMediaPickerResultCode.SUCCESS)))
+    // Captured before the work starts: a detach in the meantime must not answer this call twice.
+    val callback = pendingResult
     pendingResult = null
+    val quality = currentQuality
+    val asFile = currentAsFile
+
+    worker.execute {
+      val files = uris.map { uri -> toPluxFile(uri, quality, asFile) }
+
+      if (callback == null) {
+        // The activity was recreated while the picker was open, so keep the result for
+        // getLostFiles. A photo picker grant dies with the process, so the bytes have to be
+        // taken now or the recovered file would be unreadable.
+        cache.saveLostFiles(files.map { adoptToCache(it) })
+        return@execute
+      }
+
+      worker.onMain {
+        callback.invoke(Result.success(PluxMediaPickerResult(files, PluxMediaPickerResultCode.SUCCESS)))
+      }
+    }
   }
 
-  private fun toPluxFile(uri: Uri): PluxFile {
+  private fun toPluxFile(uri: Uri, quality: Double, asFile: Boolean): PluxFile {
     // Only images picked below full quality are re-encoded; everything else keeps its own uri.
-    val processed = PluxMediaPickerUtils.processUri(context, uri, currentQuality)
+    val processed = PluxMediaPickerUtils.processUri(context, uri, quality)
     val info = PluxMediaPickerUtils.getFileInfo(context, processed.uri)
+    val name = info?.name ?: processed.uri.lastPathSegment.orEmpty()
+    val mimeType = PluxMediaPickerUtils.mimeTypeOf(context, processed.uri, name)
 
-    return PluxFile(
-      processed.uri.toString(),
-      processed.path ?: "",
-      info?.name ?: processed.uri.lastPathSegment.orEmpty(),
-      info?.size ?: 0L
+    val file = PluxFile(
+      uri = processed.uri.toString(),
+      path = processed.path,
+      name = name,
+      size = info?.size,
+      mimeType = mimeType,
+      type = PluxMediaPickerUtils.mediaTypeOf(mimeType),
+      source = PluxMediaSource.GALLERY,
     )
+
+    return if (asFile) adoptToCache(file) else file
+  }
+
+  /**
+   * Copies [file] into the plugin's cache when it is not a file yet, so that it has a [PluxFile.path].
+   *
+   * Also used for a recovered pick: a photo picker grant does not outlive the process.
+   */
+  private fun adoptToCache(file: PluxFile): PluxFile {
+    if (file.path != null) return file
+
+    val destination = File(PluxMediaPickerUtils.cacheDir(context), "gallery_${UUID.randomUUID()}_${file.name}")
+
+    return try {
+      PluxMediaPickerUtils.copyToFile(context, Uri.parse(file.uri), destination)
+      file.copy(uri = Uri.fromFile(destination).toString(), path = destination.absolutePath)
+    } catch (err: Exception) {
+      Log.w(TAG, "Cannot copy ${file.name} into the cache", err)
+      destination.delete()
+      file
+    }
   }
 
   private fun complete(code: PluxMediaPickerResultCode, message: String?) {

@@ -1,9 +1,20 @@
 import UIKit
 
 class FilePicker: NSObject {
-    private var result: ((Result<PluxMediaPickerResult, Error>) -> Void)?
+    private let registry: PluxFileRegistry
 
-    func pickFile(allowedExtensions: [String], completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void) {
+    private var result: ((Result<PluxMediaPickerResult, Error>) -> Void)?
+    private var maxItems = 1
+
+    init(registry: PluxFileRegistry) {
+        self.registry = registry
+    }
+
+    func pickFiles(
+        allowedExtensions: [String],
+        maxLimit: Int64,
+        completion: @escaping (Result<PluxMediaPickerResult, Error>) -> Void
+    ) {
         guard result == nil else {
             // A pigeon callback must run exactly once, so the pending call is left alone.
             completion(
@@ -11,7 +22,7 @@ class FilePicker: NSObject {
                     PluxMediaPickerResult(
                         pluxFiles: [],
                         code: .loadFileFailed,
-                        errorMessage: "Another pickFile call is already in progress"
+                        errorMessage: "Another pickFiles call is already in progress"
                     )
                 )
             )
@@ -19,16 +30,17 @@ class FilePicker: NSObject {
         }
 
         result = completion
+        maxItems = Int(max(maxLimit, 1))
 
         var contentTypes = Utils.resolveCustomContentTypes(allowedExtensions)
         if contentTypes.isEmpty {
             contentTypes = [.item]
         }
 
-        // asCopy would duplicate the whole document into the app's container before the app has
-        // even looked at it. Opening it in place costs nothing and readFileStream streams the
-        // original bytes through the security scoped url.
+        // Opened in place: readFileStream and copyToFile serve the original bytes through the
+        // security scoped url, so nothing lands in the app container.
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        picker.allowsMultipleSelection = maxItems > 1
         picker.delegate = self
 
         let topViewController = Utils.topViewController()
@@ -48,21 +60,29 @@ extension FilePicker: UIDocumentPickerDelegate {
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let firstURL = urls.first else {
+        guard !urls.isEmpty else {
             complete(PluxMediaPickerResult(pluxFiles: [], code: .success))
             return
         }
 
-        // The document stays where the user keeps it. `path` is deliberately empty: reading it
-        // needs a security scope that dart:io cannot enter, so the uri is the only valid handle.
-        let pluxFile = PluxFile(
-            uri: firstURL.absoluteString,
-            path: "",
-            name: firstURL.lastPathComponent,
-            size: Utils.getSizeFromUrl(firstURL)
-        )
+        // The document chooser enforces no count of its own, so the limit is applied here.
+        let pluxFiles = urls.prefix(maxItems).map { url -> PluxFile in
+            let mimeType = Utils.mimeType(of: url)
 
-        complete(PluxMediaPickerResult(pluxFiles: [pluxFile], code: .success))
+            // The document stays where the user keeps it, so `path` is nil and the handle is the
+            // only way in. It is taken from this url instance, while its sandbox extension lives.
+            return PluxFile(
+                uri: registry.register(url: url, securityScoped: true),
+                path: nil,
+                name: url.lastPathComponent,
+                size: Utils.getSizeFromUrl(url),
+                mimeType: mimeType,
+                type: Utils.mediaType(of: mimeType),
+                source: .files
+            )
+        }
+
+        complete(PluxMediaPickerResult(pluxFiles: Array(pluxFiles), code: .success))
         controller.dismiss(animated: true)
     }
 }
